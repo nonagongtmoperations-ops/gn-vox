@@ -5,6 +5,7 @@ let voiceEnabled = true;
 let notifyUrgentLive = false;
 let vipWatchList = JSON.parse(localStorage.getItem("gnvox_vip_watch") || "[]");
 let autoCallBackList = JSON.parse(localStorage.getItem("gnvox_autocallback") || "[]");
+let blockedCallersList = JSON.parse(localStorage.getItem("gnvox_blocked_callers") || "[]");
 let lastAnnouncedId = Number(localStorage.getItem("gnvox_last_urgent_id") || "0");
 let awaitingUpdateReply = false;
 let awaitingNewName = false;
@@ -38,6 +39,9 @@ function syncNativeWatchlist() {
   try {
     if (window.AndroidBridge && window.AndroidBridge.setVipList) {
       window.AndroidBridge.setVipList(vipWatchList.join(","));
+    }
+    if (window.AndroidBridge && window.AndroidBridge.setBlockedList) {
+      window.AndroidBridge.setBlockedList(blockedCallersList.join(","));
     }
     if (window.AndroidBridge && window.AndroidBridge.setAutoCallbackList) {
       const contacts = JSON.parse(localStorage.getItem("gnvox_contacts") || "{}");
@@ -93,10 +97,10 @@ function updateHeaderBadges() {
   if (!b) return;
   if (unlocked) {
     b.textContent = myPinCode ? ("Open (" + myPinCode + ")") : "Open";
-    b.className = "px-2.5 py-1 rounded-full text-xs text-emerald-400 bg-emerald-950/50 border border-emerald-800/50";
+    b.className = "btn-open";
   } else {
     b.textContent = "Sealed";
-    b.className = "px-2.5 py-1 rounded-full text-xs text-red-400 bg-[#1F1315] border border-red-900/50";
+    b.className = "btn-pill";
   }
 }
 
@@ -105,9 +109,8 @@ function setStatus(txt, active) {
   if (b) b.textContent = txt;
   const orb = document.getElementById("micOrb");
   if (orb) {
-    orb.className = active
-      ? "w-10 h-10 rounded-full bg-red-500 text-white flex items-center justify-center shrink-0 ring-4 ring-red-500/30 animate-pulse transition"
-      : "w-10 h-10 rounded-full bg-white text-[#0D0D0D] flex items-center justify-center shrink-0 active:scale-95 transition";
+    orb.style.background = active ? "#EF4444" : "#FFFFFF";
+    orb.style.color = active ? "#FFFFFF" : "#0D0D0D";
   }
 }
 
@@ -302,7 +305,7 @@ function tryVoiceCall(raw) {
   }
 
   const rawDigits = raw.replace(/\D+/g, "");
-  if (rawDigits.length >= 10 && !/\b(pin|code|lock)\b/.test(lower)) {
+  if (rawDigits.length >= 10 && !/\b(pin|code|lock|block|unblock)\b/.test(lower)) {
     const cleanNum = rawDigits.slice(-10);
     const pendingName = localStorage.getItem("gnvox_pending_contact");
     const pendingWa = localStorage.getItem("gnvox_pending_wa_text");
@@ -364,7 +367,7 @@ function tryVoiceCall(raw) {
   }
 
   if (!/\b(call|dial|ring|വിളിക്കൂ|കോൾ|कॉल)\b/.test(lower)) return false;
-  if (/if\s+any\s+urgent|msg\s+or\s+call|notify|alert|when\s+he\s+call|when\s+she\s+call|when\s+they\s+call/.test(lower)) return false;
+  if (/if\s+any\s+urgent|msg\s+or\s+call|notify|alert|when\s+he\s+call|when\s+she\s+call|when\s+they\s+call|block|unblock/.test(lower)) return false;
 
   const nameMatch = raw.match(/(?:call|dial|ring|വിളിക്കൂ|കോൾ|कॉल)\s+([a-zA-Z\u0D00-\u0D7F\u0900-\u097F\s]{2,20})/i);
   const targetLabel = nameMatch ? nameMatch[1].trim() : "";
@@ -475,6 +478,52 @@ async function handleVoiceCommand(spoken) {
   awaitingUpdateReply = false;
   if (box) box.textContent = "“" + rawText + "”";
 
+  const unblockMatch = text.match(/\bunblock\s+(?:this\s+number\s+|number\s+|caller\s+)?([a-zA-Z0-9+\s]{2,24}?)(?:\s+calls?)?$/i);
+  if (unblockMatch) {
+    const rawTarget = unblockMatch[1].trim();
+    const digits = rawTarget.replace(/\D+/g, "").slice(-10);
+    if (/^all$/i.test(rawTarget)) {
+      blockedCallersList = [];
+      localStorage.removeItem("gnvox_blocked_callers");
+      syncNativeWatchlist();
+      const msg = "All blocked numbers have been unblocked, boss.";
+      voiceText = msg;
+      if (box) box.textContent = msg;
+      speakAuto(true);
+      return;
+    }
+    const targetVal = digits.length >= 7 ? digits : rawTarget.toLowerCase();
+    blockedCallersList = blockedCallersList.filter(function (entry) {
+      return !entry.includes(targetVal) && !targetVal.includes(entry);
+    });
+    localStorage.setItem("gnvox_blocked_callers", JSON.stringify(blockedCallersList));
+    syncNativeWatchlist();
+    const msg = "Unblocked " + rawTarget + ", boss. Calls from " + rawTarget + " are allowed again.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    return;
+  }
+
+  const blockMatch = text.match(/\bblock\s+(?:this\s+number\s+|number\s+|caller\s+)?([a-zA-Z0-9+\s]{2,24}?)(?:\s+calls?)?$/i);
+  if (blockMatch && !/\b(spam|record|records|chat)\b/i.test(blockMatch[1])) {
+    const rawTarget = blockMatch[1].trim();
+    const digits = rawTarget.replace(/\D+/g, "").slice(-10);
+    const contacts = JSON.parse(localStorage.getItem("gnvox_contacts") || "{}");
+    const cKey = normalizeContactKey(rawTarget);
+    const blockToken = digits.length >= 7 ? digits : (contacts[cKey] || rawTarget.toLowerCase());
+    if (!blockedCallersList.includes(blockToken)) {
+      blockedCallersList.push(blockToken);
+      localStorage.setItem("gnvox_blocked_callers", JSON.stringify(blockedCallersList));
+    }
+    syncNativeWatchlist();
+    const msg = "Blocked calls from " + rawTarget + ", boss. Any incoming call from " + rawTarget + " will be rejected automatically.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    return;
+  }
+
   const alarmMatch = lower.match(/(?:wake\s+(?:me\s+)?up|walk\s+up\s+me|set\s+(?:an\s+)?alarm)\s+(?:at\s+|in\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?/i);
   if (alarmMatch) {
     let hr = parseInt(alarmMatch[1], 10);
@@ -531,6 +580,35 @@ async function handleVoiceCommand(spoken) {
       const spHost = ["open", "spotify", "com"].join(".");
       const spUrl = ["https:/", spHost, "search", encodeURIComponent(songQuery)].join("/");
       window.open(spUrl, "_blank");
+    }, 800);
+    return;
+  }
+
+  const storyWatchMatch = text.match(/(?:alert|notify|open|show)\s+(?:me\s+)?(?:if|when)\s+([a-zA-Z\u0D00-\u0D7F\u0900-\u097F\s]{2,24}?)\s+(?:upload|uploads|post|posts|put)\s+(?:any\s+)?(?:instagram|insta|whatsapp|whats\s*app)?\s*(?:story|status)/i);
+  if (storyWatchMatch) {
+    const person = storyWatchMatch[1].trim();
+    if (!vipWatchList.some((p) => p.toLowerCase() === person.toLowerCase())) {
+      vipWatchList.push(person);
+      localStorage.setItem("gnvox_vip_watch", JSON.stringify(vipWatchList));
+    }
+    syncNativeWatchlist();
+    const msg = "Story watch armed for " + person + ", boss. I will automatically open Instagram or WhatsApp and alert you when " + person + " posts a story.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    return;
+  }
+
+  const openStoryMatch = text.match(/(?:open|show|view)\s+([a-zA-Z0-9._]{2,24})(?:'s)?\s+(?:instagram|insta)\s+story/i);
+  if (openStoryMatch) {
+    const handle = openStoryMatch[1].trim();
+    const msg = "Opening " + handle + "'s Instagram profile so you can view their story, boss.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(function () {
+      const igHost = ["instagram", "com"].join(".");
+      window.open(["https:/", igHost, encodeURIComponent(handle)].join("/"), "_blank");
     }, 800);
     return;
   }
@@ -783,9 +861,11 @@ function setTab(tab) {
     const el = document.getElementById("tab" + t);
     if (!el) return;
     if (t === tab) {
-      el.className = "pb-2.5 px-4 text-white border-b-2 border-white";
+      el.style.color = "#FFFFFF";
+      el.style.borderBottom = "2px solid #FFFFFF";
     } else {
-      el.className = "pb-2.5 px-4 text-[#8E8EA0]";
+      el.style.color = "#8E8EA0";
+      el.style.borderBottom = "none";
     }
   });
   renderItems();
@@ -798,43 +878,67 @@ function renderItems() {
 
   if (shown.length === 0) {
     const empty = document.createElement("div");
-    empty.className = "py-8 text-center text-xs text-[#8E8EA0]";
+    empty.style.padding = "32px 0";
+    empty.style.textAlign = "center";
+    empty.style.fontSize = "12px";
+    empty.style.color = "#8E8EA0";
     empty.textContent = unlocked ? "No records in this view." : "Chat sealed. Speak or enter your 4-digit code to view.";
     list.appendChild(empty);
     return;
   }
 
   shown.forEach(function (item) {
-    const dot = item.bucket === "VERIFIED"
-      ? "bg-emerald-400"
+    const dotColor = item.bucket === "VERIFIED"
+      ? "#34D399"
       : item.bucket === "CHANCE"
-        ? "bg-amber-400"
-        : "bg-red-400";
+        ? "#FBBF24"
+        : "#F87171";
 
     const row = document.createElement("div");
-    row.className = "py-3.5 flex items-start justify-between gap-3";
+    row.style.padding = "14px 0";
+    row.style.display = "flex";
+    row.style.alignItems = "flex-start";
+    row.style.justifyContent = "space-between";
+    row.style.gap = "12px";
+    row.style.borderBottom = "1px solid rgba(255,255,255,0.08)";
 
     const left = document.createElement("div");
-    left.className = "space-y-1";
+    left.style.flex = "1";
 
     const titleLine = document.createElement("div");
-    titleLine.className = "flex items-center gap-2";
+    titleLine.style.display = "flex";
+    titleLine.style.alignItems = "center";
+    titleLine.style.gap = "8px";
     const d = document.createElement("span");
-    d.className = "w-2 h-2 rounded-full " + dot;
+    d.style.width = "8px";
+    d.style.height = "8px";
+    d.style.borderRadius = "9999px";
+    d.style.background = dotColor;
+    d.style.flexShrink = "0";
     const h3 = document.createElement("h3");
-    h3.className = "text-sm font-medium text-white";
+    h3.style.margin = "0";
+    h3.style.fontSize = "14px";
+    h3.style.fontWeight = "500";
+    h3.style.color = "#FFFFFF";
     h3.textContent = item.title;
     titleLine.appendChild(d);
     titleLine.appendChild(h3);
 
     const p = document.createElement("p");
-    p.className = "text-xs text-[#8E8EA0]";
+    p.style.margin = "4px 0 6px";
+    p.style.fontSize = "12px";
+    p.style.color = "#8E8EA0";
     p.textContent = item.detail;
 
     const actions = document.createElement("div");
-    actions.className = "flex items-center gap-3 pt-1 text-[11px] text-[#8E8EA0]";
+    actions.style.display = "flex";
+    actions.style.alignItems = "center";
+    actions.style.gap = "14px";
     const proofBtn = document.createElement("button");
-    proofBtn.className = "hover:text-white";
+    proofBtn.style.background = "transparent";
+    proofBtn.style.color = "#8E8EA0";
+    proofBtn.style.fontSize = "11px";
+    proofBtn.style.padding = "0";
     proofBtn.textContent = "Proof";
     proofBtn.onclick = function () {
       const box = document.getElementById("voiceBox");
@@ -842,7 +946,10 @@ function renderItems() {
     };
 
     const lockBtn = document.createElement("button");
-    lockBtn.className = "hover:text-white";
+    lockBtn.style.background = "transparent";
+    lockBtn.style.color = "#8E8EA0";
+    lockBtn.style.fontSize = "11px";
+    lockBtn.style.padding = "0";
     lockBtn.textContent = "Audit";
     lockBtn.onclick = function () {
       const msg = "Confidence fixed at " + item.confidence_pct + "% based on " + item.proof_receipt + ". Score cannot be changed without new verified evidence.";
@@ -858,12 +965,18 @@ function renderItems() {
     left.appendChild(actions);
 
     const right = document.createElement("div");
-    right.className = "text-right shrink-0 space-y-0.5";
+    right.style.textAlign = "right";
+    right.style.flexShrink = "0";
     const pct = document.createElement("div");
-    pct.className = "text-xs font-mono font-medium text-white";
+    pct.style.fontFamily = "monospace";
+    pct.style.fontSize = "12px";
+    pct.style.fontWeight = "600";
+    pct.style.color = "#FFFFFF";
     pct.textContent = item.confidence_pct + "%";
     const urg = document.createElement("div");
-    urg.className = "text-[10px] text-[#8E8EA0]";
+    urg.style.fontSize = "10px";
+    urg.style.color = "#8E8EA0";
+    urg.style.marginTop = "2px";
     urg.textContent = "Urg " + item.urgency_pct + "%";
     right.appendChild(pct);
     right.appendChild(urg);
@@ -918,147 +1031,4 @@ async function refresh(forceSpeak) {
   if (!unlocked) activeTab = "BLOCKED";
 
   if (unlocked && entered && !isSpeaking) {
-    const newMatch = allItems.find(function (it) {
-      if (Number(it.id) <= lastAnnouncedId) return false;
-      const isTrueEmergency = it.urgency_pct >= 95;
-      const isWatchedVip = vipWatchList.some((p) => it.title.toLowerCase().includes(p.toLowerCase()));
-      return isTrueEmergency || isWatchedVip || (notifyUrgentLive && it.urgency_pct >= 85);
-    });
-    if (newMatch) {
-      lastAnnouncedId = Number(newMatch.id);
-      localStorage.setItem("gnvox_last_urgent_id", String(lastAnnouncedId));
-      const tm = newMatch.proof_receipt.match(/Time:\s*([^|]+)/);
-      const when = tm ? tm[1].trim() : "just now";
-      const prefix = newMatch.urgency_pct >= 95 ? "Boss, emergency alert! " : "Boss, alert! ";
-      const alertMsg = prefix + newMatch.title + " at " + when + " saying: " + newMatch.detail + ".";
-      voiceText = alertMsg;
-      const box = document.getElementById("voiceBox");
-      if (box) box.textContent = alertMsg;
-      activeTab = newMatch.bucket;
-      setTab(newMatch.bucket);
-      speakAuto(true);
-      return;
-    }
-  }
-
-  if (forceSpeak || !voiceText) {
-    voiceText = d.voice;
-    document.getElementById("voiceBox").textContent = d.voice;
-  }
-  document.getElementById("sleepBtn").textContent = d.sleepShield ? "Sleep On" : "Sleep Off";
-  if (forceSpeak) speakAuto(true);
-  setTab(activeTab);
-}
-
-function setMode(m) {
-  mode = m;
-  toggleMenu();
-  refresh(true);
-}
-
-async function clearLiveData() {
-  toggleMenu();
-  const res = await fetch(apiPath("clear"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ mode: mode })
-  });
-  const d = await res.json();
-  await refresh(false);
-  if (d.voice) {
-    voiceText = d.voice;
-    document.getElementById("voiceBox").textContent = d.voice;
-    speakAuto(true);
-  }
-}
-
-async function testBurst(level) {
-  mode = "live";
-  toggleMenu();
-  if (level === "50") {
-    await fetch(apiPath("webhook/notify"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ client: "live", app: "WhatsApp", sender: "Ramesh Kumar", text: "Are you free? Call me" })
-    });
-    activeTab = "CHANCE";
-  } else {
-    for (let i = 0; i < 3; i++) {
-      await fetch(apiPath("webhook/notify"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ client: "live", app: "WhatsApp", sender: "Amma (Family VIP)", text: "Call me urgent" })
-      });
-    }
-    activeTab = "VERIFIED";
-  }
-  refresh(true);
-}
-
-function copyText() {
-  navigator.clipboard.writeText(voiceText);
-  setStatus("● Copied", false);
-}
-
-function shareWhatsApp() {
-  const waHost = ["wa", "me"].join(".");
-  const waUrl = ["https:/", waHost].join("/") + "?text=" + encodeURIComponent(voiceText);
-  window.open(waUrl, "_blank");
-}
-
-async function toggleSleep() {
-  await fetch(apiPath("sleep"), { method: "POST" });
-  refresh(true);
-}
-
-async function runGuard(override) {
-  const res = await fetch(apiPath("guard"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ override: override })
-  });
-  const d = await res.json();
-  voiceText = d.msg;
-  document.getElementById("voiceBox").textContent = d.msg;
-  speakAuto(true);
-}
-
-function openPin() {
-  pin = "";
-  drawPin();
-  document.getElementById("pinModal").classList.remove("hidden");
-}
-
-function closePin() {
-  document.getElementById("pinModal").classList.add("hidden");
-}
-
-function drawPin() {
-  document.getElementById("pinScreen").textContent = pin.padEnd(4, "-");
-}
-
-async function tapKey(k) {
-  if (k === "C") {
-    pin = "";
-    return drawPin();
-  }
-  if (pin.length < 4) pin += k;
-  drawPin();
-  if (pin.length === 4) {
-    await verifyCode(pin);
-  }
-}
-
-["1", "2", "3", "4", "5", "6", "7", "8", "9", "C", "0"].forEach(function (k) {
-  const b = document.createElement("button");
-  b.textContent = k;
-  b.className = "py-2.5 rounded-xl bg-[#212121] hover:bg-[#2A2A2A] text-white";
-  b.onclick = function () { tapKey(k); };
-  document.getElementById("pad").appendChild(b);
-});
-
-setInterval(function () {
-  if (entered && !isRecording && !isSpeaking) refresh(false);
-}, 4000);
-
-refresh(false);
+    
