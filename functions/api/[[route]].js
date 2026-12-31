@@ -190,7 +190,7 @@ export async function onRequest(context) {
           voice: "Sleep mode is now on, boss. I will silence casual messages and alert you out loud if any urgent message or call arrives."
         });
       }
-    } else if (/sleep\s*off|turn\s*off\s*sleep|wake\s*up|disable\s*sleep|turn\s*off\s*sleep\s*mode|സ്ലീപ് ഓഫ്|ഉണരുക|स्ലീप ऑफ|जाग/.test(lower)) {
+    } else if (/sleep\s*off|turn\s*off\s*sleep|wake\s*up|disable\s*sleep|turn\s*off\s*sleep\s*mode|സ്ലീപ് ഓഫ്|ഉണരുക|स्लीप ऑफ|जाग/.test(lower)) {
       await env.DB.prepare("UPDATE vault_state SET sleep_shield = 0 WHERE id = 1").run();
       action = "SLEEP_OFF";
     } else if (/clinic|hospital|doctor|ക്ലിനിക്ക്|क्लिनिक/.test(lower)) {
@@ -253,9 +253,8 @@ export async function onRequest(context) {
       });
     }
 
-        const allDigits = lower.replace(/\D+/g, "");
+    const allDigits = lower.replace(/\D+/g, "");
     const pctMatch = allDigits.length < 7 ? lower.match(/\b(\d{1,3})\s*(?:%|percent)?/) : null;
-
     if (pctMatch) {
       const targetPct = parseInt(pctMatch[1], 10);
       const exactMatches = items.filter((i) => Math.abs(i.confidence_pct - targetPct) <= 5 || Math.abs(i.urgency_pct - targetPct) <= 5);
