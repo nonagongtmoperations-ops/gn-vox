@@ -4,6 +4,7 @@ let entered = false;
 let voiceEnabled = true;
 let notifyUrgentLive = false;
 let vipWatchList = JSON.parse(localStorage.getItem("gnvox_vip_watch") || "[]");
+let autoCallBackList = JSON.parse(localStorage.getItem("gnvox_autocallback") || "[]");
 let lastAnnouncedId = Number(localStorage.getItem("gnvox_last_urgent_id") || "0");
 let awaitingUpdateReply = false;
 let awaitingNewName = false;
@@ -26,10 +27,25 @@ function apiPath(route) {
   return ["", "api", route].join("/");
 }
 
+function normalizeContactKey(name) {
+  const n = name.toLowerCase().trim();
+  if (/^(amma|umma|a ma|ama|mom|mother)$/.test(n)) return "amma";
+  if (/^(achan|acha|dad|father|papa)$/.test(n)) return "achan";
+  return n;
+}
+
 function syncNativeWatchlist() {
   try {
     if (window.AndroidBridge && window.AndroidBridge.setVipList) {
       window.AndroidBridge.setVipList(vipWatchList.join(","));
+    }
+    if (window.AndroidBridge && window.AndroidBridge.setAutoCallbackList) {
+      const contacts = JSON.parse(localStorage.getItem("gnvox_contacts") || "{}");
+      const pairs = autoCallBackList.map(function (name) {
+        const key = normalizeContactKey(name);
+        return name.toLowerCase() + ":" + (contacts[key] || "");
+      }).filter(function (p) { return !p.endsWith(":"); });
+      window.AndroidBridge.setAutoCallbackList(pairs.join(","));
     }
   } catch (e) {}
 }
@@ -245,16 +261,9 @@ function triggerMultilingualLock(raw) {
   sealChatNow(lockMsg);
 }
 
-function normalizeContactKey(name) {
-  const n = name.toLowerCase().trim();
-  if (/^(amma|umma|a ma|ama|mom|mother)$/.test(n)) return "amma";
-  if (/^(achan|acha|dad|father|papa)$/.test(n)) return "achan";
-  return n;
-}
-
 function openWhatsAppChat(phone10, msgText) {
   const waHost = ["wa", "me"].join(".");
-  const waUrl = ["https:/", waHost, "91" + phone10].join("/") + "?text=" + encodeURIComponent(msgText);
+  const waUrl = ["https:/", waHost, "91" + phone10].join("/") + "?text=" + encodeURIComponent(msgText || "");
   window.open(waUrl, "_blank");
 }
 
@@ -271,6 +280,7 @@ function tryVoiceCall(raw) {
       contacts[cKey] = cNum;
       localStorage.setItem("gnvox_contacts", JSON.stringify(contacts));
       localStorage.removeItem("gnvox_pending_contact");
+      syncNativeWatchlist();
       const pendingWa = localStorage.getItem("gnvox_pending_wa_text");
       if (pendingWa) {
         localStorage.removeItem("gnvox_pending_wa_text");
@@ -300,6 +310,7 @@ function tryVoiceCall(raw) {
       contacts[normalizeContactKey(pendingName)] = cleanNum;
       localStorage.setItem("gnvox_contacts", JSON.stringify(contacts));
       localStorage.removeItem("gnvox_pending_contact");
+      syncNativeWatchlist();
       if (pendingWa) {
         localStorage.removeItem("gnvox_pending_wa_text");
         const msg = "Saved " + pendingName + "'s number and opening WhatsApp to send your message, boss.";
@@ -326,13 +337,15 @@ function tryVoiceCall(raw) {
     return true;
   }
 
-  const waSendMatch = raw.match(/(?:send|write)\s+(?:a\s+)?(?:whatsapp|whats\s*app)\s+(?:msg|message)?\s*(?:to\s+)?([a-zA-Z\u0D00-\u0D7F\u0900-\u097F\s]{2,20}?)\s+(?:saying|that|text|message)?\s+(.+)/i);
+  const waSendMatch = raw.match(/(?:send|write)\s+(?:a\s+)?(?:(?:whatsapp|whats\s*app)\s+)?(?:msg|message)\s+(?:to\s+)?([a-zA-Z\u0D00-\u0D7F\u0900-\u097F\s]{2,20}?)(?:\s+(?:saying|that|text|message)\s+(.+))?$/i);
   if (waSendMatch) {
     const recipient = waSendMatch[1].trim();
-    const bodyTxt = waSendMatch[2].trim();
+    const bodyTxt = (waSendMatch[2] || "").trim();
     const rKey = normalizeContactKey(recipient);
     if (contacts[rKey]) {
-      const msg = "Opening WhatsApp chat with " + recipient + " to send: " + bodyTxt;
+      const msg = bodyTxt
+        ? ("Opening WhatsApp chat with " + recipient + " to send: " + bodyTxt)
+        : ("Opening WhatsApp chat with " + recipient + " now, boss.");
       voiceText = msg;
       const box = document.getElementById("voiceBox");
       if (box) box.textContent = msg;
@@ -341,7 +354,7 @@ function tryVoiceCall(raw) {
       return true;
     }
     localStorage.setItem("gnvox_pending_contact", recipient);
-    localStorage.setItem("gnvox_pending_wa_text", bodyTxt);
+    localStorage.setItem("gnvox_pending_wa_text", bodyTxt || "Hi");
     const msg = "Boss, I don't have " + recipient + "'s number saved yet. Type or say the 10 digits now and I will open WhatsApp with your message.";
     voiceText = msg;
     const box = document.getElementById("voiceBox");
@@ -351,7 +364,7 @@ function tryVoiceCall(raw) {
   }
 
   if (!/\b(call|dial|ring|വിളിക്കൂ|കോൾ|कॉल)\b/.test(lower)) return false;
-  if (/if\s+any\s+urgent|msg\s+or\s+call|notify|alert/.test(lower)) return false;
+  if (/if\s+any\s+urgent|msg\s+or\s+call|notify|alert|when\s+he\s+call|when\s+she\s+call|when\s+they\s+call/.test(lower)) return false;
 
   const nameMatch = raw.match(/(?:call|dial|ring|വിളിക്കൂ|കോൾ|कॉल)\s+([a-zA-Z\u0D00-\u0D7F\u0900-\u097F\s]{2,20})/i);
   const targetLabel = nameMatch ? nameMatch[1].trim() : "";
@@ -429,7 +442,7 @@ async function handleVoiceCommand(spoken) {
   const lower = text.toLowerCase();
   const box = document.getElementById("voiceBox");
 
-  if (wakePresent && /\b(active|activate|mic on|turn on|wake up|start|ആക്ടിവേറ്റ്|ഓൺ|चालू)\b/.test(lower) && !/sleep/.test(lower)) {
+  if (wakePresent && /\b(active|activate|mic on|turn on|wake up|start|ആക്ടിവേറ്റ്|ഓൺ|चालू)\b/.test(lower) && !/sleep|alarm/.test(lower)) {
     voiceEnabled = true;
     updateHeaderBadges();
     const msg = "Listening active now, boss. How can I help you?";
@@ -462,12 +475,74 @@ async function handleVoiceCommand(spoken) {
   awaitingUpdateReply = false;
   if (box) box.textContent = "“" + rawText + "”";
 
+  const alarmMatch = lower.match(/(?:wake\s+(?:me\s+)?up|walk\s+up\s+me|set\s+(?:an\s+)?alarm)\s+(?:at\s+|in\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?/i);
+  if (alarmMatch) {
+    let hr = parseInt(alarmMatch[1], 10);
+    const min = alarmMatch[2] ? parseInt(alarmMatch[2], 10) : 0;
+    const mer = (alarmMatch[3] || "").replace(/\./g, "").toLowerCase();
+    if (mer === "pm" && hr < 12) hr += 12;
+    if (mer === "am" && hr === 12) hr = 0;
+    const labelTime = alarmMatch[1] + ":" + String(min).padStart(2, "0") + (mer ? (" " + mer.toUpperCase()) : "");
+    const msg = "Setting your wake-up alarm for " + labelTime + ", boss.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(function () {
+      if (window.AndroidBridge && window.AndroidBridge.setAlarm) {
+        window.AndroidBridge.setAlarm(hr, min, "GN-VOX Wake Up");
+      }
+    }, 800);
+    return;
+  }
+
+  const autoCbMatch = text.match(/call\s+([a-zA-Z\u0D00-\u0D7F\u0900-\u097F\s]{2,20}?)\s+when\s+(?:he|she|they|it)\s+call/i);
+  if (autoCbMatch) {
+    const person = autoCbMatch[1].trim();
+    const contacts = JSON.parse(localStorage.getItem("gnvox_contacts") || "{}");
+    const cKey = normalizeContactKey(person);
+    if (!contacts[cKey]) {
+      localStorage.setItem("gnvox_pending_contact", person);
+      const msg = "Boss, save " + person + "'s 10-digit number first so I can auto-call them back when they call.";
+      voiceText = msg;
+      if (box) box.textContent = msg;
+      speakAuto(true);
+      return;
+    }
+    if (!autoCallBackList.some((p) => p.toLowerCase() === person.toLowerCase())) {
+      autoCallBackList.push(person);
+      localStorage.setItem("gnvox_autocallback", JSON.stringify(autoCallBackList));
+    }
+    syncNativeWatchlist();
+    const msg = "Auto-callback armed for " + person + ", boss. When " + person + " calls you, I will place the call back automatically.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    return;
+  }
+
+  const spotifyMatch = rawText.match(/play\s+(.+?)\s+(?:in|on)\s+spotify/i);
+  if (spotifyMatch) {
+    const songQuery = spotifyMatch[1].trim();
+    const msg = "Opening Spotify to play " + songQuery + ", boss.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(function () {
+      const spHost = ["open", "spotify", "com"].join(".");
+      const spUrl = ["https:/", spHost, "search", encodeURIComponent(songQuery)].join("/");
+      window.open(spUrl, "_blank");
+    }, 800);
+    return;
+  }
+
   if (/\b(stop|clear|cancel)\s+(?:all\s+)?(?:alert|alerts|notification|notifications)\b/.test(lower)) {
     notifyUrgentLive = false;
     vipWatchList = [];
+    autoCallBackList = [];
     localStorage.removeItem("gnvox_vip_watch");
+    localStorage.removeItem("gnvox_autocallback");
     syncNativeWatchlist();
-    const msg = "Custom voice alerts turned off, boss. I will still alert you for true emergencies.";
+    const msg = "Custom voice alerts and auto-callbacks turned off, boss.";
     voiceText = msg;
     if (box) box.textContent = msg;
     speakAuto(true);
@@ -476,7 +551,7 @@ async function handleVoiceCommand(spoken) {
 
   const vipMatch = text.match(/(?:alert|notify|inform|tell)\s+me\s+(?:if|when)\s+([a-zA-Z\u0D00-\u0D7F\u0900-\u097F\s]{2,24}?)\s+(?:msg|msgs|message|messages|call|calls|texts)/i);
   if (vipMatch && !/\bany\b/i.test(vipMatch[1])) {
-    const person = vipMatch[1].trim();
+    const person = vipMatch[1].replace(/\s+(?:in|on)\s+(?:instagram|whatsapp|email|telegram|sms)$/i, "").trim();
     if (!vipWatchList.some((p) => p.toLowerCase() === person.toLowerCase())) {
       vipWatchList.push(person);
       localStorage.setItem("gnvox_vip_watch", JSON.stringify(vipWatchList));
@@ -509,7 +584,7 @@ async function handleVoiceCommand(spoken) {
     return;
   }
 
-  const openAppMatch = lower.match(/\b(?:open|launch|start)\s+(instagram|insta|whatsapp|whats\s*app|gmail|email|telegram|truecaller)\b/);
+  const openAppMatch = lower.match(/\b(?:open|launch|start)\s+(?:this\s+(?:msg|message)\s+(?:in|on)\s+)?(instagram|insta|whatsapp|whats\s*app|gmail|email|telegram|truecaller|spotify)\b/);
   if (openAppMatch) {
     const appKey = openAppMatch[1].replace(/\s+/g, "");
     const pkgMap = {
@@ -519,7 +594,8 @@ async function handleVoiceCommand(spoken) {
       gmail: { pkg: "com.google.android.gm", label: "Gmail" },
       email: { pkg: "com.google.android.gm", label: "Gmail" },
       telegram: { pkg: "org.telegram.messenger", label: "Telegram" },
-      truecaller: { pkg: "com.truecaller", label: "Truecaller" }
+      truecaller: { pkg: "com.truecaller", label: "Truecaller" },
+      spotify: { pkg: "com.spotify.music", label: "Spotify" }
     };
     const target = pkgMap[appKey];
     const msg = "Opening " + target.label + " now, boss.";
