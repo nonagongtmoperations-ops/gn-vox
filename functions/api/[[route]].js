@@ -11,12 +11,13 @@ export async function onRequest(context) {
   if (path === "/api/tts" && request.method === "POST") {
     const body = await request.json();
     const text = String(body.text || "").trim();
-    if (!text || !env.ELEVENLABS_API_KEY) {
-      return json({ fallback: true }, 400);
+    if (!env.ELEVENLABS_API_KEY) {
+      return json({ fallback: true, reason: "Missing ELEVENLABS_API_KEY" }, 400);
     }
-    const voiceId = "JBFqnCBsd6RMkjVDRZzb";
+    const voiceId = "TX3LPaxmHKxFdv7VOQHJ";
     const apiHost = ["api", "elevenlabs", "io"].join(".");
-    const ttsUrl = ["https:/", apiHost, "v1", "text-to-speech", voiceId].join("/");
+    const base = ["https:/", apiHost, "v1", "text-to-speech", voiceId, "stream"].join("/");
+    const ttsUrl = base + "?optimize_streaming_latency=4&output_format=mp3_22050_32";
 
     const elRes = await fetch(ttsUrl, {
       method: "POST",
@@ -28,12 +29,13 @@ export async function onRequest(context) {
       body: JSON.stringify({
         text: text,
         model_id: "eleven_flash_v2_5",
-        voice_settings: { stability: 0.55, similarity_boost: 0.78 }
+        voice_settings: { stability: 0.58, similarity_boost: 0.80, speed: 1.08 }
       })
     });
 
     if (!elRes.ok) {
-      return json({ fallback: true }, 502);
+      const errTxt = await elRes.text();
+      return json({ fallback: true, reason: "EL " + elRes.status + ": " + errTxt.slice(0, 60) }, 502);
     }
     return new Response(elRes.body, {
       status: 200,
@@ -47,7 +49,7 @@ export async function onRequest(context) {
     if (!row || String(body.code || "").trim() !== String(row.habit_code)) {
       return json({
         unlocked: false,
-        voice: "Who are you? Why are you using this user account? Lock 2 failed, vault remains sealed."
+        voice: "Excuse me... who are you? Why are you using this user account? Lock 2 failed, vault remains sealed."
       }, 403);
     }
     return json({ unlocked: true });
@@ -72,7 +74,7 @@ export async function onRequest(context) {
 
     let voice = "Hey boss, good morning. Sorry for disturbing, I know you are in busy work. ";
     if (!unlocked) {
-      voice = "Who are you? Why are you using this user account? Complete Lock 2 to access private records.";
+      voice = "Excuse me... who are you? Why are you using this user account? Please complete Lock 2 to access private records.";
     } else if (sleepShield && filtered.length === 0) {
       voice = "Sleep shield is on, boss. Zero urgent alerts above 85 percent. Rest peacefully.";
     } else if (sleepShield && filtered.length > 0) {
