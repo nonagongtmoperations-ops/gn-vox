@@ -36,13 +36,20 @@ export async function onRequest(context) {
     return results;
   }
 
-  if (path === "/api/transcribe" && request.method === "POST") {
-    if (!env.AI) return json({ text: "" }, 400);
-    const audioBuf = await request.arrayBuffer();
-    const out = await env.AI.run("@cf/openai/whisper", {
-      audio: [...new Uint8Array(audioBuf)]
-    });
-    return json({ text: String(out.text || "").trim() });
+    if (path === "/api/transcribe" && request.method === "POST") {
+    if (!env.AI) return json({ text: "", error: "AI binding missing" }, 400);
+    try {
+      const audioBuf = await request.arrayBuffer();
+      if (!audioBuf || audioBuf.byteLength < 500) {
+        return json({ text: "", error: "Audio too short (" + (audioBuf ? audioBuf.byteLength : 0) + " bytes)" }, 400);
+      }
+      const out = await env.AI.run("@cf/openai/whisper", {
+        audio: Array.from(new Uint8Array(audioBuf))
+      });
+      return json({ text: String(out.text || "").trim() });
+    } catch (err) {
+      return json({ text: "", error: String(err.message || err) }, 500);
+    }
   }
 
   if (path === "/api/tts" && request.method === "POST") {
@@ -51,10 +58,11 @@ export async function onRequest(context) {
     if (!env.ELEVENLABS_API_KEY) {
       return json({ fallback: true, reason: "Missing ELEVENLABS_API_KEY" }, 400);
     }
-    const voiceId = "TX3LPaxmHKxFdv7VOQHJ";
+    const voiceId = "cgSgspJ2msm6clMCkdW9";
     const apiHost = ["api", "elevenlabs", "io"].join(".");
     const base = ["https:/", apiHost, "v1", "text-to-speech", voiceId, "stream"].join("/");
     const ttsUrl = base + "?optimize_streaming_latency=3&output_format=mp3_22050_32";
+    const cleanSpeech = text.replace(/\bAmma\b/gi, "Ah-mma");
 
     const elRes = await fetch(ttsUrl, {
       method: "POST",
@@ -64,11 +72,12 @@ export async function onRequest(context) {
         "Accept": "audio/mpeg"
       },
       body: JSON.stringify({
-        text: text,
+        text: cleanSpeech,
         model_id: "eleven_multilingual_v2",
-        voice_settings: { stability: 0.55, similarity_boost: 0.80 }
+        voice_settings: { stability: 0.35, similarity_boost: 0.82, style: 0.55, use_speaker_boost: true }
       })
     });
+
 
     if (!elRes.ok) {
       const errTxt = await elRes.text();
