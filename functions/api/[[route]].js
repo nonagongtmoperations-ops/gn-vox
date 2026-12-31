@@ -77,7 +77,7 @@ export async function onRequest(context) {
     if (!row || String(body.code || "").trim() !== String(row.habit_code)) {
       return json({
         unlocked: false,
-        voice: "Excuse me... who are you? Why are you using this user account? Lock 2 failed, private records remain sealed."
+        voice: "Excuse me... who are you? Why are you using this user account? Private chat remains sealed."
       }, 403);
     }
     return json({ unlocked: true });
@@ -92,11 +92,18 @@ export async function onRequest(context) {
     if (!unlocked) {
       return json({
         action: "LOCKED",
-        voice: "Excuse me... who are you? Why are you using this user account? Please speak or enter your 4-digit Lock 2 code first."
+        voice: "Excuse me... who are you? Why are you using this user account? Speak or enter your 4-digit code to reopen."
       });
     }
 
     const lower = queryText.toLowerCase();
+    if (/lock the chat|lock chat|seal vault|lock now|ലോക്ക് ചെയ്യൂ|ചാറ്റ് ലോക്ക്|लॉक करो|चैट लॉक/.test(lower)) {
+      return json({
+        action: "LOCK_CHAT",
+        voice: "Chat sealed. Private records are now locked until you speak or enter your 4-digit code."
+      });
+    }
+
     let action = "NONE";
     let nextMode = mode;
 
@@ -128,7 +135,7 @@ export async function onRequest(context) {
       const sysPrompt =
         "You are GN-VOX, a loyal, truthful executive operations aide. " +
         "CRITICAL RULE 1: Detect the user's language (English, Malayalam, or Hindi) and reply 100% in that SAME language. " +
-        "CRITICAL RULE 2: Adapt your tone naturally to the situation—do NOT repeat a fixed script or say 'Hey boss' mechanically every time. If there is an urgent family/VIP message, speak seriously and state the exact sender name, message count, and urgency %. If asked about blocked numbers or partial leads, state the exact counts and names from the live database below. Never invent or exaggerate any record not listed in the database. Keep your answer crisp (2-3 short spoken sentences) so it sounds great read aloud. " +
+        "CRITICAL RULE 2: Adapt your tone naturally to the situation—do NOT repeat a fixed script mechanically. If there is an urgent family/VIP message, speak seriously and state the exact sender name, message count, and urgency %. If asked about blocked numbers or partial leads, state the exact counts and names from the live database below. Never invent or exaggerate any record. Keep your answer crisp (2-3 short spoken sentences). " +
         "LIVE DATABASE STATE (Sleep Shield=" + (sleepShield ? "ON" : "OFF") + ", Mode=" + nextMode + "): " + JSON.stringify(items);
 
       const aiOut = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
@@ -229,7 +236,7 @@ export async function onRequest(context) {
     }
     const filtered = sleepShield ? items.filter((i) => i.urgency_pct >= 85) : items;
 
-    let voice = "Excuse me... who are you? Why are you using this user account? Please speak or enter your Lock 2 code.";
+    let voice = "Excuse me... who are you? Why are you using this user account? Speak or enter your code to reopen.";
     if (unlocked) {
       const urgent = filtered.find((i) => i.urgency_pct >= 85 || i.is_family === 1);
       if (sleepShield && filtered.length === 0) {
@@ -240,7 +247,7 @@ export async function onRequest(context) {
         const v = filtered.filter((i) => i.bucket === "VERIFIED").length;
         const c = filtered.filter((i) => i.bucket === "CHANCE").length;
         const b = filtered.filter((i) => i.bucket === "BLOCKED").length;
-        voice = "All systems calm. You have " + v + " verified leads, " + c + " partial inquiries, and " + b + " spam numbers blocked. Ask me anything in English, Malayalam, or Hindi.";
+        voice = "Ready. You have " + v + " verified leads, " + c + " partial inquiries, and " + b + " spam numbers blocked. Ask me anything or say lock the chat anytime.";
       }
     }
 
