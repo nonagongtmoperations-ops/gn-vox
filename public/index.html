@@ -6,76 +6,87 @@
   <title>GN-VOX // Personal Operations Aide</title>
   <script src="https://tailwindcss.com"></script>
   <style>
-    body { background: #0D0D0D; color: #ECECEC; font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #0D0D0D; color: #ECECEC; font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif; min-height: 100vh; }
+    .hidden { display: none !important; }
+    #entryOverlay { position: fixed; inset: 0; background: #0D0D0D; z-index: 50; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; text-align: center; gap: 20px; }
+    #pinModal { position: fixed; inset: 0; background: rgba(0,0,0,0.85); z-index: 40; display: flex; align-items: center; justify-content: center; padding: 16px; }
+    header { position: sticky; top: 0; z-index: 20; background: rgba(13,13,13,0.95); border-bottom: 1px solid rgba(255,255,255,0.1); padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; }
+    button { cursor: pointer; border: none; font-family: inherit; }
+    .btn-pill { padding: 6px 12px; border-radius: 9999px; font-size: 12px; background: #171717; color: #ECECEC; border: 1px solid rgba(255,255,255,0.12); }
+    .btn-open { padding: 6px 12px; border-radius: 9999px; font-size: 12px; color: #34D399; background: rgba(6,78,59,0.45); border: 1px solid rgba(6,95,70,0.6); }
+    .card { border-radius: 16px; background: #171717; border: 1px solid rgba(255,255,255,0.1); padding: 16px; }
+    .bottom-bar { position: fixed; bottom: 0; left: 0; right: 0; background: linear-gradient(to top, #0D0D0D 75%, transparent); padding: 20px 16px 16px; }
+    .cmd-box { max-width: 560px; margin: 0 auto; display: flex; align-items: center; gap: 8px; background: #171717; border: 1px solid rgba(255,255,255,0.15); border-radius: 9999px; padding: 8px 14px; }
+    .cmd-box input { flex: 1; background: transparent; border: none; color: #FFFFFF; font-size: 14px; outline: none; }
+    #pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
   </style>
 </head>
 <body class="min-h-screen flex flex-col">
 
   <!-- Entry Overlay -->
-  <div id="entryOverlay" class="fixed inset-0 bg-[#0D0D0D] z-50 flex flex-col items-center justify-center p-6 text-center space-y-6">
-    <div class="w-14 h-14 rounded-2xl bg-[#171717] border border-white/10 flex items-center justify-center text-amber-400 font-bold text-lg tracking-wider">GN</div>
-    <div class="space-y-2 max-w-xs">
-      <h1 class="text-xl font-semibold text-white">GN-VOX</h1>
-      <p class="text-xs text-[#8E8EA0] leading-relaxed">Private voice operations aide. Filters WhatsApp, Email, Telegram &amp; calls with verifiable proof.</p>
+  <div id="entryOverlay">
+    <div style="width:56px;height:56px;border-radius:16px;background:#171717;border:1px solid rgba(255,255,255,0.1);display:flex;align-items:center;justify-content:center;color:#FBBF24;font-weight:700;font-size:18px;">GN</div>
+    <div style="max-width:280px;">
+      <h1 style="margin:0 0 8px;font-size:20px;font-weight:600;color:#FFFFFF;">GN-VOX</h1>
+      <p style="margin:0;font-size:12px;color:#8E8EA0;line-height:1.5;">Private voice operations aide. Filters WhatsApp, Email, Telegram &amp; calls with verifiable proof.</p>
     </div>
-    <button onclick="enterApp()" class="px-8 py-3.5 rounded-full bg-white text-[#0D0D0D] font-medium text-sm active:scale-95 transition">Tap to Begin</button>
+    <button onclick="enterApp()" style="padding:14px 32px;border-radius:9999px;background:#FFFFFF;color:#0D0D0D;font-weight:600;font-size:14px;">Tap to Begin</button>
   </div>
 
   <!-- Minimal Top Header -->
-  <header class="sticky top-0 z-20 bg-[#0D0D0D]/95 backdrop-blur border-b border-white/10 px-4 py-3 flex items-center justify-between">
-    <div class="flex items-center gap-2">
-      <span class="w-7 h-7 rounded-lg bg-[#171717] border border-white/10 flex items-center justify-center text-amber-400 text-xs font-bold">GN</span>
-      <span class="font-semibold text-sm tracking-tight text-white">GN-VOX</span>
-      <span id="modePill" class="text-[11px] px-2 py-0.5 rounded-full bg-[#171717] text-[#8E8EA0] border border-white/5">Live</span>
+  <header>
+    <div style="display:flex;align-items:center;gap:8px;">
+      <span style="width:28px;height:28px;border-radius:8px;background:#171717;border:1px solid rgba(255,255,255,0.1);display:flex;align-items:center;justify-content:center;color:#FBBF24;font-size:12px;font-weight:700;">GN</span>
+      <span style="font-weight:600;font-size:14px;color:#FFFFFF;">GN-VOX</span>
+      <span id="modePill" style="font-size:11px;padding:2px 8px;border-radius:9999px;background:#171717;color:#8E8EA0;border:1px solid rgba(255,255,255,0.08);">Live</span>
     </div>
 
-    <div class="flex items-center gap-2">
-      <button id="sleepBtn" onclick="toggleSleep()" class="px-2.5 py-1 rounded-full text-xs bg-[#171717] text-[#ECECEC] border border-white/10">Sleep Off</button>
-      <button id="lockBtn" onclick="handleLockButton()" class="px-2.5 py-1 rounded-full text-xs text-emerald-400 bg-emerald-950/50 border border-emerald-800/50">Open</button>
-      <button onclick="toggleMenu()" class="px-2 py-1 text-[#8E8EA0] hover:text-white text-sm">⋮</button>
+    <div style="display:flex;align-items:center;gap:8px;">
+      <button id="sleepBtn" onclick="toggleSleep()" class="btn-pill">Sleep Off</button>
+      <button id="lockBtn" onclick="handleLockButton()" class="btn-open">Open</button>
+      <button onclick="toggleMenu()" style="padding:4px 8px;background:transparent;color:#8E8EA0;font-size:16px;">⋮</button>
     </div>
   </header>
 
   <!-- Hidden Menu -->
-  <div id="salesMenu" class="hidden bg-[#171717] border-b border-white/10 px-4 py-3 space-y-3">
-    <div class="flex items-center justify-between text-xs text-[#8E8EA0]">
-      <span>Workspace Mode</span>
+  <div id="salesMenu" class="hidden" style="background:#171717;border-bottom:1px solid rgba(255,255,255,0.1);padding:12px 16px;">
+    <div style="font-size:12px;color:#8E8EA0;margin-bottom:8px;">Workspace Mode</div>
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:8px;">
+      <button onclick="setMode('clinic')" style="padding:6px;border-radius:8px;background:#212121;color:#FFFFFF;font-size:12px;">Clinic</button>
+      <button onclick="setMode('realestate')" style="padding:6px;border-radius:8px;background:#212121;color:#FFFFFF;font-size:12px;">Realty</button>
+      <button onclick="setMode('education')" style="padding:6px;border-radius:8px;background:#212121;color:#FFFFFF;font-size:12px;">Edu</button>
+      <button onclick="setMode('live')" style="padding:6px;border-radius:8px;background:#212121;color:#34D399;font-size:12px;">Live</button>
     </div>
-    <div class="grid grid-cols-4 gap-2 text-xs">
-      <button onclick="setMode('clinic')" class="py-1.5 rounded-lg bg-[#212121] text-white">Clinic</button>
-      <button onclick="setMode('realestate')" class="py-1.5 rounded-lg bg-[#212121] text-white">Realty</button>
-      <button onclick="setMode('education')" class="py-1.5 rounded-lg bg-[#212121] text-white">Edu</button>
-      <button onclick="setMode('live')" class="py-1.5 rounded-lg bg-[#212121] text-emerald-400">Live</button>
-    </div>
-    <div class="grid grid-cols-2 gap-2 pt-1">
-      <button onclick="testBurst('50')" class="py-1.5 rounded-lg bg-[#212121] text-[11px] text-amber-300">+ 50% Ping</button>
-      <button onclick="testBurst('98')" class="py-1.5 rounded-lg bg-[#212121] text-[11px] text-emerald-300">+ 3x Family Alert</button>
-      <button onclick="runGuard(false)" class="py-1.5 rounded-lg bg-[#212121] text-[11px] text-red-300">Guard Test</button>
-      <button onclick="clearLiveData()" class="py-1.5 rounded-lg bg-red-950/60 border border-red-800/50 text-[11px] text-red-300">Clear Old Data</button>
+    <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;">
+      <button onclick="testBurst('50')" style="padding:6px;border-radius:8px;background:#212121;color:#FCD34D;font-size:11px;">+ 50% Ping</button>
+      <button onclick="testBurst('98')" style="padding:6px;border-radius:8px;background:#212121;color:#6EE7B7;font-size:11px;">+ 3x Family Alert</button>
+      <button onclick="runGuard(false)" style="padding:6px;border-radius:8px;background:#212121;color:#FCA5A5;font-size:11px;">Guard Test</button>
+      <button onclick="clearLiveData()" style="padding:6px;border-radius:8px;background:rgba(127,29,29,0.5);border:1px solid rgba(153,27,27,0.6);color:#FCA5A5;font-size:11px;">Clear Old Data</button>
     </div>
   </div>
 
   <!-- Main Content -->
-  <main class="flex-1 max-w-xl w-full mx-auto px-4 pt-5 pb-32 space-y-6">
+  <main style="flex:1;max-width:560px;width:100%;margin:0 auto;padding:20px 16px 130px;">
 
     <!-- Aide Spoken Response Card -->
-    <div class="rounded-2xl bg-[#171717] border border-white/10 p-4 space-y-3">
-      <div class="flex items-center justify-between text-xs text-[#8E8EA0]">
+    <div class="card" style="margin-bottom:20px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;color:#8E8EA0;margin-bottom:10px;">
         <span>Aide Response</span>
-        <span id="voiceBadge" class="text-emerald-400 cursor-pointer">● Ready</span>
+        <span id="voiceBadge" style="color:#34D399;cursor:pointer;">● Ready</span>
       </div>
-      <p id="voiceBox" class="text-[15px] leading-relaxed text-white font-normal cursor-pointer">Welcome boss. Do you want today's update?</p>
-      <div class="flex items-center gap-4 pt-1 text-xs text-[#8E8EA0]">
-        <button onclick="copyText()" class="hover:text-white">Copy Summary</button>
-        <button onclick="shareWhatsApp()" class="hover:text-white">WhatsApp Forward</button>
+      <p id="voiceBox" style="margin:0 0 12px;font-size:15px;line-height:1.5;color:#FFFFFF;cursor:pointer;">Welcome boss. Do you want today's update?</p>
+      <div style="display:flex;align-items:center;gap:16px;font-size:12px;color:#8E8EA0;">
+        <button onclick="copyText()" style="background:transparent;color:#8E8EA0;padding:0;">Copy Summary</button>
+        <button onclick="shareWhatsApp()" style="background:transparent;color:#8E8EA0;padding:0;">WhatsApp Forward</button>
       </div>
     </div>
 
     <!-- Clean Tabs -->
-    <div class="flex items-center border-b border-white/10 text-xs font-medium">
-      <button id="tabVERIFIED" onclick="setTab('VERIFIED')" class="pb-2.5 px-4 text-white border-b-2 border-white">Verified</button>
-      <button id="tabCHANCE" onclick="setTab('CHANCE')" class="pb-2.5 px-4 text-[#8E8EA0]">Review</button>
-      <button id="tabBLOCKED" onclick="setTab('BLOCKED')" class="pb-2.5 px-4 text-[#8E8EA0]">Blocked</button>
+    <div style="display:flex;align-items:center;border-bottom:1px solid rgba(255,255,255,0.1);font-size:12px;font-weight:500;margin-bottom:8px;">
+      <button id="tabVERIFIED" onclick="setTab('VERIFIED')" style="padding:0 16px 10px;background:transparent;color:#FFFFFF;border-bottom:2px solid #FFFFFF;">Verified</button>
+      <button id="tabCHANCE" onclick="setTab('CHANCE')" style="padding:0 16px 10px;background:transparent;color:#8E8EA0;">Review</button>
+      <button id="tabBLOCKED" onclick="setTab('BLOCKED')" style="padding:0 16px 10px;background:transparent;color:#8E8EA0;">Blocked</button>
     </div>
 
     <!-- Queue Feed -->
@@ -84,26 +95,24 @@
   </main>
 
   <!-- Fixed Bottom Command Bar -->
-  <div class="fixed bottom-0 inset-x-0 bg-gradient-to-t from-[#0D0D0D] via-[#0D0D0D] to-transparent pt-6 pb-4 px-4">
-    <div class="max-w-xl mx-auto">
-      <div class="flex items-center gap-2 bg-[#171717] border border-white/15 rounded-full px-4 py-2 shadow-2xl">
-        <input id="cmdInput" onkeydown="if(event.key==='Enter')sendTypedCmd()" type="text" placeholder="Ask GN-VOX or tap mic..." class="flex-1 bg-transparent text-sm text-white placeholder-[#8E8EA0] focus:outline-none" />
-        <button onclick="sendTypedCmd()" class="text-xs px-3 py-1.5 rounded-full bg-[#2A2A2A] text-white hover:bg-[#3A3A3A]">Send</button>
-        <button id="micOrb" onclick="manualMicWake()" class="w-10 h-10 rounded-full bg-white text-[#0D0D0D] flex items-center justify-center shrink-0 active:scale-95 transition">
-          <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5-3c0 2.76-2.24 5-5 5s-5-2.24-5-5H5c0 3.53 2.61 6.43 6 6.92V21h2v-3.08c3.39-.49 6-3.39 6-6.92h-2z"/></svg>
-        </button>
-      </div>
-      <p id="micHint" class="text-[10px] text-center text-[#8E8EA0] mt-2">Tap mic to speak or type in English, മലയാളം, हिन्दी</p>
+  <div class="bottom-bar">
+    <div class="cmd-box">
+      <input id="cmdInput" onkeydown="if(event.key==='Enter')sendTypedCmd()" type="text" placeholder="Ask GN-VOX or tap mic..." />
+      <button onclick="sendTypedCmd()" style="font-size:12px;padding:6px 12px;border-radius:9999px;background:#2A2A2A;color:#FFFFFF;">Send</button>
+      <button id="micOrb" onclick="manualMicWake()" style="width:40px;height:40px;border-radius:9999px;background:#FFFFFF;color:#0D0D0D;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+        <svg style="width:16px;height:16px;" fill="currentColor" viewBox="0 0 24 24"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5-3c0 2.76-2.24 5-5 5s-5-2.24-5-5H5c0 3.53 2.61 6.43 6 6.92V21h2v-3.08c3.39-.49 6-3.39 6-6.92h-2z"/></svg>
+      </button>
     </div>
+    <p id="micHint" style="font-size:10px;text-align:center;color:#8E8EA0;margin:8px 0 0;">Tap mic to speak or type in English, മലയാളം, हिन्दी</p>
   </div>
 
   <!-- PIN Modal -->
-  <div id="pinModal" class="hidden fixed inset-0 bg-black/80 z-40 flex items-center justify-center p-4">
-    <div class="bg-[#171717] border border-white/15 rounded-2xl p-5 w-72 space-y-4 text-center">
-      <p id="pinMsg" class="text-xs text-[#ECECEC]">Speak or enter your 4-digit code to unlock.</p>
-      <div id="pinScreen" class="text-2xl tracking-[0.4em] font-mono text-white py-2 bg-[#0D0D0D] rounded-xl border border-white/10">----</div>
-      <div id="pad" class="grid grid-cols-3 gap-2 text-sm font-medium"></div>
-      <button onclick="closePin()" class="text-xs text-[#8E8EA0] pt-1">Cancel</button>
+  <div id="pinModal" class="hidden">
+    <div style="background:#171717;border:1px solid rgba(255,255,255,0.15);border-radius:16px;padding:20px;width:288px;text-align:center;">
+      <p id="pinMsg" style="margin:0 0 12px;font-size:12px;color:#ECECEC;">Speak or enter your 4-digit code to unlock.</p>
+      <div id="pinScreen" style="font-size:24px;letter-spacing:0.4em;font-family:monospace;color:#FFFFFF;padding:8px;background:#0D0D0D;border-radius:12px;border:1px solid rgba(255,255,255,0.1);margin-bottom:12px;">----</div>
+      <div id="pad" style="margin-bottom:10px;"></div>
+      <button onclick="closePin()" style="background:transparent;font-size:12px;color:#8E8EA0;">Cancel</button>
     </div>
   </div>
 
