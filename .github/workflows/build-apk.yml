@@ -52,8 +52,8 @@ jobs:
                   applicationId "com.gnvox.app"
                   minSdk 24
                   targetSdk 34
-                  versionCode 1
-                  versionName "1.0"
+                  versionCode 3
+                  versionName "1.2"
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -78,6 +78,7 @@ jobs:
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.RECORD_AUDIO" />
               <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+              <uses-permission android:name="android.permission.CALL_PHONE" />
               <application android:label="GN-VOX" android:theme="@style/AppTheme" android:usesCleartextTraffic="true">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
@@ -101,6 +102,7 @@ jobs:
           import android.provider.Settings
           import android.webkit.PermissionRequest
           import android.webkit.WebChromeClient
+          import android.webkit.WebResourceRequest
           import android.webkit.WebView
           import android.webkit.WebViewClient
           import androidx.appcompat.app.AppCompatActivity
@@ -110,8 +112,9 @@ jobs:
           class MainActivity : AppCompatActivity() {{
               override fun onCreate(savedInstanceState: Bundle?) {{
                   super.onCreate(savedInstanceState)
-                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {{
-                      ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 101)
+                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ||
+                      ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {{
+                      ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CALL_PHONE), 101)
                   }}
                   val enabled = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: ""
                   if (!enabled.contains(packageName)) {{
@@ -121,7 +124,20 @@ jobs:
                   wv.settings.javaScriptEnabled = true
                   wv.settings.domStorageEnabled = true
                   wv.settings.mediaPlaybackRequiresUserGesture = false
-                  wv.webViewClient = WebViewClient()
+                  wv.webViewClient = object : WebViewClient() {{
+                      override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {{
+                          val uri = request?.url ?: return false
+                          if (uri.scheme == "tel") {{
+                              if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) {{
+                                  startActivity(Intent(Intent.ACTION_CALL, uri))
+                              }} else {{
+                                  startActivity(Intent(Intent.ACTION_DIAL, uri))
+                              }}
+                              return true
+                          }}
+                          return false
+                      }}
+                  }}
                   wv.webChromeClient = object : WebChromeClient() {{
                       override fun onPermissionRequest(request: PermissionRequest) {{ request.grant(request.resources) }}
                   }}
@@ -143,11 +159,22 @@ jobs:
                   val pkg = sbn.packageName ?: return
                   if (pkg == packageName || pkg == "android" || pkg == "com.android.systemui") return
                   val extras = sbn.notification.extras
-                  val sender = extras.getString("android.title") ?: return
+                  val convTitle = extras.getCharSequence("android.conversationTitle")?.toString()
+                  val rawTitle = extras.getString("android.title") ?: return
+                  val sender = if (!convTitle.isNullOrBlank() && rawTitle.startsWith(convTitle)) {{
+                      rawTitle.removePrefix(convTitle).trimStart(':', ' ')
+                  }} else {{
+                      rawTitle.substringAfterLast(':').trim()
+                  }}
                   val text = extras.getCharSequence("android.text")?.toString() ?: return
                   if (text.isBlank()) return
                   val appLabel = when {{
                       pkg.contains("whatsapp") -> "WhatsApp"
+                      pkg.contains("telegram") -> "Telegram"
+                      pkg.contains("instagram") -> "Instagram"
+                      pkg.contains("gm") || pkg.contains("mail") || pkg.contains("outlook") -> "Email"
+                      pkg.contains("truecaller") -> "Truecaller"
+                      pkg.contains("dialer") || pkg.contains("telecom") -> "Call"
                       pkg.contains("mms") || pkg.contains("messaging") -> "SMS"
                       else -> pkg.substringAfterLast('.')
                   }}
