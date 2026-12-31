@@ -1,24 +1,37 @@
 let unlocked = false;
-let topic = "leads";
+let entered = false;
+let mode = new URLSearchParams(window.location.search).get("client") || "clinic";
 let voiceText = "";
 let lastSpoken = "";
 let pin = "";
 let activeAudio = null;
+const audioCache = {};
 
 function apiPath(route) {
   return ["", "api", route].join("/");
 }
 
-function fallbackSpeak(text) {
+function fallbackSpeak(text, reason) {
+  const b = document.getElementById("voiceBadge");
+  if (b && reason) b.textContent = "⚠ " + reason;
   if (!("speechSynthesis" in window) || !text) return;
   window.speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
-  u.rate = 1.12;
+  u.rate = 1.25;
   window.speechSynthesis.speak(u);
 }
 
+function playBlobUrl(audioUrl) {
+  const b = document.getElementById("voiceBadge");
+  activeAudio = new Audio(audioUrl);
+  if (b) b.textContent = "● ELEVENLABS HUMAN";
+  activeAudio.play().catch(function () {
+    lastSpoken = "";
+  });
+}
+
 async function speakAuto(force) {
-  if (!voiceText) return;
+  if (!entered || !voiceText) return;
   if (!force && voiceText === lastSpoken) return;
   lastSpoken = voiceText;
 
@@ -27,6 +40,13 @@ async function speakAuto(force) {
     activeAudio = null;
   }
 
+  if (audioCache[voiceText]) {
+    return playBlobUrl(audioCache[voiceText]);
+  }
+
+  const b = document.getElementById("voiceBadge");
+  if (b) b.textContent = "⏳ LOADING VOICE...";
+
   try {
     const res = await fetch(apiPath("tts"), {
       method: "POST",
@@ -34,25 +54,27 @@ async function speakAuto(force) {
       body: JSON.stringify({ text: voiceText })
     });
     if (!res.ok) {
-      return fallbackSpeak(voiceText);
+      const errData = await res.json().catch(function () { return {}; });
+      return fallbackSpeak(voiceText, errData.reason || ("HTTP " + res.status));
     }
     const blob = await res.blob();
     const audioUrl = URL.createObjectURL(blob);
-    activeAudio = new Audio(audioUrl);
-    activeAudio.play().catch(function () {
-      lastSpoken = "";
-    });
+    audioCache[voiceText] = audioUrl;
+    playBlobUrl(audioUrl);
   } catch (e) {
-    fallbackSpeak(voiceText);
+    fallbackSpeak(voiceText, "Network Error");
   }
 }
 
-document.addEventListener("pointerdown", function () {
+function enterApp() {
+  entered = true;
+  const ov = document.getElementById("entryOverlay");
+  if (ov) ov.classList.add("hidden");
   speakAuto(true);
-}, { once: true });
+}
 
 async function refresh() {
-  const query = apiPath("state") + "?unlocked=" + (unlocked ? "1" : "0") + "&topic=" + encodeURIComponent(topic);
+  const query = apiPath("state") + "?unlocked=" + (unlocked ? "1" : "0") + "&mode=" + encodeURIComponent(mode);
   const res = await fetch(query);
   const d = await res.json();
   voiceText = d.voice;
@@ -60,16 +82,16 @@ async function refresh() {
   document.getElementById("sleepBtn").textContent = d.sleepShield ? "Sleep: ON (85%+)" : "Sleep: OFF";
   speakAuto(false);
 
-  const m = document.getElementById("memCard");
-  if (unlocked && d.memory) {
-    m.classList.remove("hidden");
-    m.textContent = d.memory;
-  } else {
-    m.classList.add("hidden");
-  }
-
   const list = document.getElementById("queueList");
   list.innerHTML = "";
+  if (d.items.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "border border-slate-800 rounded-2xl p-4 text-center text-xs text-slate-400";
+    empty.textContent = "No items in " + mode.toUpperCase() + " queue right now.";
+    list.appendChild(empty);
+    return;
+  }
+
   d.items.forEach(function (item) {
     const style = item.bucket === "VERIFIED"
       ? "border-emerald-700 bg-emerald-950/25"
@@ -122,14 +144,6 @@ async function refresh() {
     btnRow.appendChild(proofBtn);
     btnRow.appendChild(chalBtn);
 
-    if (item.bucket === "CHANCE") {
-      const appBtn = document.createElement("button");
-      appBtn.className = "px-2.5 py-1 rounded-lg bg-emerald-700 text-white text-[11px] font-bold";
-      appBtn.textContent = "1-Tap Approve";
-      appBtn.onclick = function () { resolveItem(item.id, "APPROVE"); };
-      btnRow.appendChild(appBtn);
-    }
-
     card.appendChild(topRow);
     card.appendChild(h3);
     card.appendChild(p);
@@ -138,36 +152,38 @@ async function refresh() {
   });
 }
 
+function setMode(m) {
+  mode = m;
+  refresh();
+}
+
+async function testBurst(level) {
+  mode = "live";
+  if (level === "50") {
+    await fetch(apiPath("webhook/notify"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ client: "live", app: "WhatsApp", sender: "Ramesh Kumar", text: "Are you free? Call me" })
+    });
+  } else {
+    for (let i = 0; i < 3; i++) {
+      await fetch(apiPath("webhook/notify"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ client: "live", app: "WhatsApp", sender: "VIP Family", text: "Call me urgent" })
+      });
+    }
+  }
+  refresh();
+}
+
 function copyText() {
   navigator.clipboard.writeText(voiceText);
   alert("Copied verified summary!");
 }
 
-async function sim(preset) {
-  await fetch(apiPath("simulate"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ preset: preset })
-  });
-  refresh();
-}
-
-async function resolveItem(id, action) {
-  await fetch(apiPath("resolve"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ id: id, action: action })
-  });
-  refresh();
-}
-
 async function toggleSleep() {
   await fetch(apiPath("sleep"), { method: "POST" });
-  refresh();
-}
-
-function setTopic(t) {
-  topic = t;
   refresh();
 }
 
