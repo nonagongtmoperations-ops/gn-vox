@@ -36,7 +36,7 @@ export async function onRequest(context) {
     return results;
   }
 
-    if (path === "/api/transcribe" && request.method === "POST") {
+  if (path === "/api/transcribe" && request.method === "POST") {
     if (!env.AI) return json({ text: "", error: "AI binding missing" }, 400);
     try {
       const audioBuf = await request.arrayBuffer();
@@ -62,7 +62,7 @@ export async function onRequest(context) {
     const apiHost = ["api", "elevenlabs", "io"].join(".");
     const base = ["https:/", apiHost, "v1", "text-to-speech", voiceId, "stream"].join("/");
     const ttsUrl = base + "?optimize_streaming_latency=3&output_format=mp3_22050_32";
-    const cleanSpeech = text.replace(/\bAmma\b/gi, "Ah-mma");
+    const cleanSpeech = text.replace(/\bAmma\b/gi, "Umma").replace(/\(Family VIP\)/gi, "");
 
     const elRes = await fetch(ttsUrl, {
       method: "POST",
@@ -77,7 +77,6 @@ export async function onRequest(context) {
         voice_settings: { stability: 0.35, similarity_boost: 0.82, style: 0.55, use_speaker_boost: true }
       })
     });
-
 
     if (!elRes.ok) {
       const errTxt = await elRes.text();
@@ -150,33 +149,39 @@ export async function onRequest(context) {
     const sleepShield = st ? st.sleep_shield === 1 : false;
 
     if (env.AI) {
-      const sysPrompt =
-        "You are GN-VOX, a loyal, respectful executive operations aide. " +
-        "CRITICAL RULE 1: Always address the user respectfully as 'boss' (or 'sir'/'madam' in English, 'ബോസ്' in Malayalam, 'बॉस' or 'सर' in Hindi). " +
-        "CRITICAL RULE 2: Detect the user's language (English, Malayalam, or Hindi) and reply 100% in that SAME language. Never reveal internal lock commands. " +
-        "CRITICAL RULE 3: Adapt your tone naturally to the situation. If there is an urgent family/VIP message, speak seriously and state the exact sender name, message count, and urgency %. If asked about blocked numbers or partial leads, state the exact counts and names from the live database below. Never invent any record. Keep your answer crisp (2-3 short spoken sentences). " +
-        "LIVE DATABASE STATE (Sleep Shield=" + (sleepShield ? "ON" : "OFF") + ", Mode=" + nextMode + "): " + JSON.stringify(items);
+      try {
+        const sysPrompt =
+          "You are GN-VOX, a loyal, warm, respectful executive operations aide. " +
+          "RULE 1: Address the user respectfully as 'boss' (or 'ബോസ്' in Malayalam, 'बॉस' in Hindi). " +
+          "RULE 2: Reply 100% in the SAME language as the user (English, Malayalam, or Hindi). Never reveal internal lock commands. " +
+          "RULE 3: If the user asks 'are you sure' or challenges a score, calmly confirm the exact confidence percentage and proof receipt from the live database without changing any number. " +
+          "RULE 4: Keep your reply crisp (2 short spoken sentences). " +
+          "LIVE RECORDS (Sleep=" + (sleepShield ? "ON" : "OFF") + ", Mode=" + nextMode + "): " + JSON.stringify(items.slice(0, 6));
 
-      const aiOut = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
-        messages: [
-          { role: "system", content: sysPrompt },
-          { role: "user", content: queryText }
-        ]
-      });
+        const aiOut = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
+          messages: [
+            { role: "system", content: sysPrompt },
+            { role: "user", content: queryText }
+          ]
+        });
 
-      return json({
-        action,
-        mode: nextMode,
-        sleepShield,
-        voice: String(aiOut.response || "").trim()
-      });
+        const reply = String(aiOut.response || "").trim();
+        if (reply) {
+          return json({ action, mode: nextMode, sleepShield, voice: reply });
+        }
+      } catch (err) {}
     }
 
+    const topItem = items[0];
     const blocked = items.filter((i) => i.bucket === "BLOCKED");
     const urgentFam = items.filter((i) => i.is_family === 1 || i.urgency_pct >= 80);
-    let fallbackReply = "Boss, I checked your " + nextMode + " records. You have " + blocked.length + " blocked numbers and " + urgentFam.length + " high-urgency items.";
-    if (urgentFam.length > 0) {
-      fallbackReply = "Boss, priority alert: " + urgentFam[0].title + " at " + urgentFam[0].urgency_pct + " percent urgency.";
+    let fallbackReply = "Yes boss, I am sure. Every record is locked directly to its verified source receipt and cannot change without new proof.";
+    if (/block|spam/.test(lower)) {
+      fallbackReply = "Boss, you have " + blocked.length + " blocked spam " + (blocked.length === 1 ? "number" : "numbers") + " in " + nextMode + " mode.";
+    } else if (/family|urgent|amma|msg|message/.test(lower) && urgentFam.length > 0) {
+      fallbackReply = "Yes boss, priority alert from " + urgentFam[0].title + " at " + urgentFam[0].urgency_pct + " percent urgency.";
+    } else if (topItem && !/sure/.test(lower)) {
+      fallbackReply = "Boss, your top record is " + topItem.title + " verified at " + topItem.confidence_pct + " percent.";
     }
     return json({ action, mode: nextMode, sleepShield, voice: fallbackReply });
   }
@@ -189,10 +194,16 @@ export async function onRequest(context) {
     const appName = String(body.app || "WhatsApp").trim();
     const lower = (sender + " " + text).toLowerCase();
 
-    const recent = await env.DB.prepare(
-      "SELECT COUNT(*) as cnt FROM truth_queue WHERE topic = ? AND title LIKE ?"
-    ).bind(client, "%" + sender + "%").first();
-    const burstCount = (recent ? recent.cnt : 0) + 1;
+    const existing = await env.DB.prepare(
+      "SELECT id, title FROM truth_queue WHERE topic = ? AND title LIKE ? ORDER BY id DESC LIMIT 1"
+    ).bind(client, appName + ": " + sender + "%").first();
+
+    let prevCount = 0;
+    if (existing) {
+      const m = existing.title.match(/\((\d+)x\)/);
+      prevCount = m ? parseInt(m[1], 10) : 1;
+    }
+    const burstCount = prevCount + 1;
 
     const isFamily = /daughter|mom|dad|wife|husband|home|amma|achan/.test(lower) ? 1 : 0;
     const isVagueCall = /call me|are you free|need to talk|talk to you/.test(lower);
@@ -227,18 +238,18 @@ export async function onRequest(context) {
       reason = "Verified +91 mobile & inquiry details";
     }
 
-    await env.DB.prepare(
-      "INSERT INTO truth_queue (topic, bucket, confidence_pct, title, detail, proof_receipt, urgency_pct, is_family) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-    ).bind(
-      client,
-      bucket,
-      confidence,
-      appName + ": " + sender + (burstCount > 1 ? " (" + burstCount + "x)" : ""),
-      text.slice(0, 120) || "Incoming message",
-      "Source: " + appName + " | " + reason,
-      urgency,
-      isFamily
-    ).run();
+    const newTitle = appName + ": " + sender + (burstCount > 1 ? " (" + burstCount + "x)" : "");
+    const newProof = "Source: " + appName + " | " + reason;
+
+    if (existing) {
+      await env.DB.prepare(
+        "UPDATE truth_queue SET bucket = ?, confidence_pct = ?, title = ?, detail = ?, proof_receipt = ?, urgency_pct = ? WHERE id = ?"
+      ).bind(bucket, confidence, newTitle, text.slice(0, 120) || "Incoming message", newProof, urgency, existing.id).run();
+    } else {
+      await env.DB.prepare(
+        "INSERT INTO truth_queue (topic, bucket, confidence_pct, title, detail, proof_receipt, urgency_pct, is_family) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+      ).bind(client, bucket, confidence, newTitle, text.slice(0, 120) || "Incoming message", newProof, urgency, isFamily).run();
+    }
 
     return json({ ok: true, bucket, confidence_pct: confidence, urgency_pct: urgency, burstCount });
   }
