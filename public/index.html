@@ -1,118 +1,109 @@
-<!DOCTYPE html>
-<html lang="en">
+<!doctype html>
+<html lang="en" class="dark">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>GN-VOX</title>
-  <script>
-    (function () {
-      var s = document.createElement("script");
-      s.src = ["https:/", ["cdn", "tailwindcss", "com"].join(".")].join("/");
-      document.head.appendChild(s);
-    })();
-  </script>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>GN-VOX // Personal Operations Aide</title>
+  <script src="https://tailwindcss.com"></script>
+  <style>
+    body { background: #0D0D0D; color: #ECECEC; font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif; }
+  </style>
 </head>
-<body class="bg-[#0D0D0D] text-[#ECECEC] min-h-screen flex flex-col font-sans antialiased">
-  <div id="entryOverlay" onclick="enterApp()" class="fixed inset-0 z-50 bg-[#0D0D0D] flex flex-col items-center justify-center p-6 text-center space-y-6 cursor-pointer">
-    <svg width="56" height="62" viewBox="0 0 100 112" fill="none">
-      <polygon points="50,4 94,29 94,83 50,108 6,83 6,29" stroke="#D4AF37" stroke-width="5"/>
-      <path d="M44,30 H24 V82 H44 V58 H34" stroke="#ECECEC" stroke-width="5"/>
-      <path d="M58,82 V30 L80,82 V30" stroke="#ECECEC" stroke-width="5"/>
-      <line x1="50" y1="44" x2="50" y2="68" stroke="#D4AF37" stroke-width="5"/>
-    </svg>
-    <div class="space-y-1.5">
-      <h1 class="text-xl font-semibold tracking-widest text-white">GN-VOX</h1>
-      <p class="text-xs text-[#8E8EA0]">Verified Operations Aide</p>
+<body class="min-h-screen flex flex-col">
+
+  <!-- Entry Overlay -->
+  <div id="entryOverlay" class="fixed inset-0 bg-[#0D0D0D] z-50 flex flex-col items-center justify-center p-6 text-center space-y-6">
+    <div class="w-14 h-14 rounded-2xl bg-[#171717] border border-white/10 flex items-center justify-center text-amber-400 font-bold text-lg tracking-wider">GN</div>
+    <div class="space-y-2 max-w-xs">
+      <h1 class="text-xl font-semibold text-white">GN-VOX</h1>
+      <p class="text-xs text-[#8E8EA0] leading-relaxed">Private voice operations aide. Filters WhatsApp, Email, Telegram &amp; calls with verifiable proof.</p>
     </div>
-    <button class="px-6 py-2.5 rounded-full bg-white text-[#0D0D0D] text-sm font-medium">Tap to Begin</button>
+    <button onclick="enterApp()" class="px-8 py-3.5 rounded-full bg-white text-[#0D0D0D] font-medium text-sm active:scale-95 transition">Tap to Begin</button>
   </div>
 
-  <header class="sticky top-0 z-20 bg-[#0D0D0D]/95 backdrop-blur border-b border-[#242424] px-4 py-3">
-    <div class="max-w-lg mx-auto flex items-center justify-between">
-      <div class="flex items-center gap-2">
-        <svg width="24" height="27" viewBox="0 0 100 112" fill="none">
-          <polygon points="50,4 94,29 94,83 50,108 6,83 6,29" stroke="#D4AF37" stroke-width="6"/>
-          <path d="M44,30 H24 V82 H44 V58 H34" stroke="#ECECEC" stroke-width="6"/>
-          <path d="M58,82 V30 L80,82 V30" stroke="#ECECEC" stroke-width="6"/>
-          <line x1="50" y1="44" x2="50" y2="68" stroke="#D4AF37" stroke-width="5"/>
-        </svg>
-        <span class="text-sm font-semibold tracking-wider text-white">GN-VOX</span>
-        <span id="modePill" class="text-[11px] text-[#8E8EA0] bg-[#1A1A1A] px-2 py-0.5 rounded-md border border-[#2A2A2A]">Clinic</span>
-      </div>
-      <div class="flex items-center gap-2">
-        <button id="sleepBtn" onclick="toggleSleep()" class="px-2.5 py-1 rounded-full text-xs text-[#B4B4B4] bg-[#171717] border border-[#2A2A2A]">Sleep Off</button>
-        <button id="lockBtn" onclick="handleLockButton()" class="px-2.5 py-1 rounded-full text-xs text-emerald-400 bg-emerald-950/50 border border-emerald-800/50">Open</button>
-        <button onclick="toggleMenu()" class="w-7 h-7 rounded-full text-xs text-[#8E8EA0] hover:bg-[#1E1E1E] flex items-center justify-center">⋮</button>
-      </div>
+  <!-- Minimal Top Header -->
+  <header class="sticky top-0 z-20 bg-[#0D0D0D]/95 backdrop-blur border-b border-white/10 px-4 py-3 flex items-center justify-between">
+    <div class="flex items-center gap-2">
+      <span class="w-7 h-7 rounded-lg bg-[#171717] border border-white/10 flex items-center justify-center text-amber-400 text-xs font-bold">GN</span>
+      <span class="font-semibold text-sm tracking-tight text-white">GN-VOX</span>
+      <span id="modePill" class="text-[11px] px-2 py-0.5 rounded-full bg-[#171717] text-[#8E8EA0] border border-white/5">Live</span>
+    </div>
+
+    <div class="flex items-center gap-2">
+      <button id="sleepBtn" onclick="toggleSleep()" class="px-2.5 py-1 rounded-full text-xs bg-[#171717] text-[#ECECEC] border border-white/10">Sleep Off</button>
+      <button id="lockBtn" onclick="handleLockButton()" class="px-2.5 py-1 rounded-full text-xs text-emerald-400 bg-emerald-950/50 border border-emerald-800/50">Open</button>
+      <button onclick="toggleMenu()" class="px-2 py-1 text-[#8E8EA0] hover:text-white text-sm">⋮</button>
     </div>
   </header>
 
-  <div id="salesMenu" class="hidden bg-[#171717] border-b border-[#262626] px-4 py-3">
-    <div class="max-w-lg mx-auto space-y-2.5">
-      <p class="text-[11px] text-[#8E8EA0]">Workspace Mode</p>
-      <div class="grid grid-cols-4 gap-1.5">
-        <button onclick="setMode('clinic')" class="py-1.5 rounded-lg bg-[#212121] border border-[#303030] text-xs">Clinic</button>
-        <button onclick="setMode('realestate')" class="py-1.5 rounded-lg bg-[#212121] border border-[#303030] text-xs">Realty</button>
-        <button onclick="setMode('education')" class="py-1.5 rounded-lg bg-[#212121] border border-[#303030] text-xs">Edu</button>
-        <button onclick="setMode('live')" class="py-1.5 rounded-lg bg-[#212121] border border-[#303030] text-xs text-emerald-400">Live</button>
-      </div>
-      <div class="grid grid-cols-3 gap-1.5 pt-1">
-        <button onclick="testBurst('50')" class="py-1.5 rounded-lg bg-[#212121] border border-[#303030] text-[11px] text-[#B4B4B4]">+ 50% Ping</button>
-        <button onclick="testBurst('88')" class="py-1.5 rounded-lg bg-[#212121] border border-[#303030] text-[11px] text-[#B4B4B4]">+ 3x Family Alert</button>
-        <button onclick="runGuard(false)" class="py-1.5 rounded-lg bg-[#212121] border border-[#303030] text-[11px] text-[#D4AF37]">Guard Test</button>
-      </div>
+  <!-- Hidden Menu -->
+  <div id="salesMenu" class="hidden bg-[#171717] border-b border-white/10 px-4 py-3 space-y-3">
+    <div class="flex items-center justify-between text-xs text-[#8E8EA0]">
+      <span>Workspace Mode</span>
+    </div>
+    <div class="grid grid-cols-4 gap-2 text-xs">
+      <button onclick="setMode('clinic')" class="py-1.5 rounded-lg bg-[#212121] text-white">Clinic</button>
+      <button onclick="setMode('realestate')" class="py-1.5 rounded-lg bg-[#212121] text-white">Realty</button>
+      <button onclick="setMode('education')" class="py-1.5 rounded-lg bg-[#212121] text-white">Edu</button>
+      <button onclick="setMode('live')" class="py-1.5 rounded-lg bg-[#212121] text-emerald-400">Live</button>
+    </div>
+    <div class="grid grid-cols-2 gap-2 pt-1">
+      <button onclick="testBurst('50')" class="py-1.5 rounded-lg bg-[#212121] text-[11px] text-amber-300">+ 50% Ping</button>
+      <button onclick="testBurst('98')" class="py-1.5 rounded-lg bg-[#212121] text-[11px] text-emerald-300">+ 3x Family Alert</button>
+      <button onclick="runGuard(false)" class="py-1.5 rounded-lg bg-[#212121] text-[11px] text-red-300">Guard Test</button>
+      <button onclick="clearLiveData()" class="py-1.5 rounded-lg bg-red-950/60 border border-red-800/50 text-[11px] text-red-300">Clear Old Data</button>
     </div>
   </div>
 
-  <main class="flex-1 max-w-lg w-full mx-auto px-4 pt-5 pb-28 space-y-6">
-    <section class="bg-[#171717] border border-[#262626] rounded-2xl p-4 space-y-3">
-      <div class="flex items-center justify-between">
-        <span class="text-xs font-medium text-[#8E8EA0]">Aide Response</span>
-        <span id="voiceBadge" class="text-[11px] text-emerald-400 cursor-pointer">● Ready</span>
-      </div>
-      <p id="voiceBox" class="text-[15px] text-[#ECECEC] leading-relaxed">Loading...</p>
-      <div class="flex items-center gap-4 pt-1 border-t border-[#242424] text-xs text-[#8E8EA0]">
-        <button onclick="copyText()" class="hover:text-white">Copy Summary</button>
-        <button onclick="shareWhatsApp()" class="hover:text-emerald-400">WhatsApp Forward</button>
-      </div>
-    </section>
+  <!-- Main Content -->
+  <main class="flex-1 max-w-xl w-full mx-auto px-4 pt-5 pb-32 space-y-6">
 
-    <section class="space-y-3">
-      <div class="flex border-b border-[#242424] text-xs font-medium">
-        <button id="tabVERIFIED" onclick="setTab('VERIFIED')" class="pb-2.5 pr-5 text-white border-b-2 border-white">Verified</button>
-        <button id="tabCHANCE" onclick="setTab('CHANCE')" class="pb-2.5 px-5 text-[#8E8EA0]">Review</button>
-        <button id="tabBLOCKED" onclick="setTab('BLOCKED')" class="pb-2.5 pl-5 text-[#8E8EA0]">Blocked</button>
+    <!-- Aide Spoken Response Card -->
+    <div class="rounded-2xl bg-[#171717] border border-white/10 p-4 space-y-3">
+      <div class="flex items-center justify-between text-xs text-[#8E8EA0]">
+        <span>Aide Response</span>
+        <span id="voiceBadge" class="text-emerald-400 cursor-pointer">● Ready</span>
       </div>
-      <div id="queueList" class="divide-y divide-[#222222]"></div>
-    </section>
+      <p id="voiceBox" class="text-[15px] leading-relaxed text-white font-normal cursor-pointer">Welcome boss. Do you want today's update?</p>
+      <div class="flex items-center gap-4 pt-1 text-xs text-[#8E8EA0]">
+        <button onclick="copyText()" class="hover:text-white">Copy Summary</button>
+        <button onclick="shareWhatsApp()" class="hover:text-white">WhatsApp Forward</button>
+      </div>
+    </div>
+
+    <!-- Clean Tabs -->
+    <div class="flex items-center border-b border-white/10 text-xs font-medium">
+      <button id="tabVERIFIED" onclick="setTab('VERIFIED')" class="pb-2.5 px-4 text-white border-b-2 border-white">Verified</button>
+      <button id="tabCHANCE" onclick="setTab('CHANCE')" class="pb-2.5 px-4 text-[#8E8EA0]">Review</button>
+      <button id="tabBLOCKED" onclick="setTab('BLOCKED')" class="pb-2.5 px-4 text-[#8E8EA0]">Blocked</button>
+    </div>
+
+    <!-- Queue Feed -->
+    <div id="queueList" class="divide-y divide-white/10"></div>
+
   </main>
 
-  <div class="fixed bottom-0 inset-x-0 bg-gradient-to-t from-[#0D0D0D] via-[#0D0D0D] to-transparent pt-3 pb-4 px-4">
-    <div class="max-w-lg mx-auto space-y-1.5">
-      <div class="flex items-center gap-2 bg-[#171717] border border-[#2E2E2E] rounded-full px-3 py-1.5 shadow-xl">
-        <input id="cmdInput" type="text" placeholder="Ask GN-VOX or tap mic..." onkeydown="if(event.key==='Enter')sendTypedCmd()" class="flex-1 bg-transparent text-sm text-white placeholder-[#8E8EA0] focus:outline-none px-2" />
-        <button onclick="sendTypedCmd()" class="px-3 py-1.5 rounded-full bg-[#262626] hover:bg-[#333333] text-xs font-medium text-white">Send</button>
+  <!-- Fixed Bottom Command Bar -->
+  <div class="fixed bottom-0 inset-x-0 bg-gradient-to-t from-[#0D0D0D] via-[#0D0D0D] to-transparent pt-6 pb-4 px-4">
+    <div class="max-w-xl mx-auto">
+      <div class="flex items-center gap-2 bg-[#171717] border border-white/15 rounded-full px-4 py-2 shadow-2xl">
+        <input id="cmdInput" onkeydown="if(event.key==='Enter')sendTypedCmd()" type="text" placeholder="Ask GN-VOX or tap mic..." class="flex-1 bg-transparent text-sm text-white placeholder-[#8E8EA0] focus:outline-none" />
+        <button onclick="sendTypedCmd()" class="text-xs px-3 py-1.5 rounded-full bg-[#2A2A2A] text-white hover:bg-[#3A3A3A]">Send</button>
         <button id="micOrb" onclick="manualMicWake()" class="w-10 h-10 rounded-full bg-white text-[#0D0D0D] flex items-center justify-center shrink-0 active:scale-95 transition">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <rect x="9" y="2" width="6" height="11" rx="3"/>
-            <path d="M5 10a7 7 0 0 0 14 0"/>
-            <line x1="12" y1="19" x2="12" y2="22"/>
-          </svg>
+          <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5-3c0 2.76-2.24 5-5 5s-5-2.24-5-5H5c0 3.53 2.61 6.43 6 6.92V21h2v-3.08c3.39-.49 6-3.39 6-6.92h-2z"/></svg>
         </button>
       </div>
-      <p id="micHint" class="text-center text-[11px] text-[#8E8EA0]">Tap mic to speak or type in English, മലയാളം, हिन्दी</p>
+      <p id="micHint" class="text-[10px] text-center text-[#8E8EA0] mt-2">Tap mic to speak or type in English, മലയാളം, हिन्दी</p>
     </div>
   </div>
 
-  <div id="pinModal" class="hidden fixed inset-0 z-40 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-    <div class="bg-[#171717] border border-[#2A2A2A] rounded-2xl p-5 w-full max-w-xs space-y-4 text-center">
-      <div class="space-y-1">
-        <h2 class="text-sm font-semibold text-white">Verify Identity</h2>
-        <p id="pinMsg" class="text-xs text-[#8E8EA0]">Speak or enter your 4-digit code</p>
-      </div>
-      <div id="pinScreen" class="text-xl tracking-[0.5em] font-mono py-2.5 bg-[#0D0D0D] rounded-xl border border-[#262626] text-white">----</div>
+  <!-- PIN Modal -->
+  <div id="pinModal" class="hidden fixed inset-0 bg-black/80 z-40 flex items-center justify-center p-4">
+    <div class="bg-[#171717] border border-white/15 rounded-2xl p-5 w-72 space-y-4 text-center">
+      <p id="pinMsg" class="text-xs text-[#ECECEC]">Speak or enter your 4-digit code to unlock.</p>
+      <div id="pinScreen" class="text-2xl tracking-[0.4em] font-mono text-white py-2 bg-[#0D0D0D] rounded-xl border border-white/10">----</div>
       <div id="pad" class="grid grid-cols-3 gap-2 text-sm font-medium"></div>
-      <button onclick="closePin()" class="w-full py-1.5 text-xs text-[#8E8EA0] hover:text-white">Close</button>
+      <button onclick="closePin()" class="text-xs text-[#8E8EA0] pt-1">Cancel</button>
     </div>
   </div>
 
