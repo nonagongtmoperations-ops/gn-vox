@@ -55,8 +55,8 @@ function setStatus(txt, active) {
   const orb = document.getElementById("micOrb");
   if (orb) {
     orb.className = active
-      ? "w-14 h-14 rounded-full bg-red-500 text-white flex items-center justify-center shadow-lg ring-4 ring-red-500/30 animate-pulse transition"
-      : "w-14 h-14 rounded-full bg-white text-[#0D0D0D] flex items-center justify-center shadow-lg active:scale-95 transition";
+      ? "w-10 h-10 rounded-full bg-red-500 text-white flex items-center justify-center shrink-0 ring-4 ring-red-500/30 animate-pulse transition"
+      : "w-10 h-10 rounded-full bg-white text-[#0D0D0D] flex items-center justify-center shrink-0 active:scale-95 transition";
   }
 }
 
@@ -65,7 +65,7 @@ function fallbackSpeak(text, reason) {
     const box = document.getElementById("voiceBox");
     if (box) box.textContent = "[" + reason + "] " + text;
   }
-  setStatus("● Tap Mic to Speak", false);
+  setStatus("● Ready", false);
   if (!("speechSynthesis" in window) || !text) return;
   window.speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
@@ -76,11 +76,11 @@ function fallbackSpeak(text, reason) {
 function playBlobUrl(audioUrl) {
   activeAudio = new Audio(audioUrl);
   setStatus("● Speaking", false);
-  activeAudio.onended = function () { setStatus("● Tap Mic to Speak", false); };
-  activeAudio.onerror = function () { setStatus("● Tap Mic to Speak", false); };
+  activeAudio.onended = function () { setStatus("● Ready", false); };
+  activeAudio.onerror = function () { setStatus("● Ready", false); };
   activeAudio.play().catch(function () {
     lastSpoken = "";
-    setStatus("● Tap Mic to Speak", false);
+    setStatus("● Ready", false);
   });
 }
 
@@ -169,7 +169,7 @@ function triggerMultilingualLock(raw) {
 async function handleVoiceCommand(spoken) {
   const text = spoken.trim();
   if (!text) {
-    setStatus("● Didn't catch that — tap mic", false);
+    setStatus("● No speech detected", false);
     return;
   }
   const box = document.getElementById("voiceBox");
@@ -207,11 +207,20 @@ async function handleVoiceCommand(spoken) {
       if (box) box.textContent = d.voice;
       speakAuto(true);
     } else {
-      setStatus("● Tap Mic to Speak", false);
+      setStatus("● Ready", false);
     }
   } catch (e) {
-    setStatus("● Tap Mic to Speak", false);
+    setStatus("● Ready", false);
   }
+}
+
+function sendTypedCmd() {
+  const inp = document.getElementById("cmdInput");
+  if (!inp) return;
+  const val = inp.value.trim();
+  if (!val) return;
+  inp.value = "";
+  handleVoiceCommand(val);
 }
 
 async function manualMicWake() {
@@ -224,13 +233,15 @@ async function manualMicWake() {
     return;
   }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    setStatus("● Mic Not Supported", false);
+    setStatus("● Use Input Bar Below", false);
     return;
   }
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     audioChunks = [];
-    mediaRec = new MediaRecorder(stream);
+    const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "";
+    mediaRec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+
     mediaRec.ondataavailable = function (e) {
       if (e.data && e.data.size > 0) audioChunks.push(e.data);
     };
@@ -238,30 +249,34 @@ async function manualMicWake() {
       isRecording = false;
       stream.getTracks().forEach(function (t) { t.stop(); });
       const hint = document.getElementById("micHint");
-      if (hint) hint.textContent = "Tap mic to speak (English / മലയാളം / हिन्दी)";
+      if (hint) hint.textContent = "Tap mic to speak or type in English, മലയാളം, हिन्दी";
       setStatus("● Transcribing...", false);
-      const blob = new Blob(audioChunks, { type: "audio/webm" });
+      const blob = new Blob(audioChunks, { type: mediaRec.mimeType || "audio/webm" });
       try {
         const res = await fetch(apiPath("transcribe"), {
           method: "POST",
           body: blob
         });
         const d = await res.json();
+        if (d.error) {
+          setStatus("● " + d.error.slice(0, 24), false);
+          return;
+        }
         await handleVoiceCommand(d.text || "");
       } catch (err) {
-        setStatus("● Tap Mic to Speak", false);
+        setStatus("● Network Error", false);
       }
     };
     isRecording = true;
-    mediaRec.start();
-    setStatus("● Listening (Tap orb to send)", true);
+    mediaRec.start(250);
+    setStatus("● Listening (Tap red mic to send)", true);
     const hint = document.getElementById("micHint");
-    if (hint) hint.textContent = "Listening... tap red orb when done";
+    if (hint) hint.textContent = "Speak clearly now, then tap red mic to send";
     setTimeout(function () {
       if (isRecording && mediaRec) mediaRec.stop();
-    }, 5500);
+    }, 6000);
   } catch (err) {
-    setStatus("● Allow Mic in Chrome", false);
+    setStatus("● Mic Blocked (" + err.name + ")", false);
   }
 }
 
@@ -273,8 +288,6 @@ function enterApp() {
   if (lockBtn) lockBtn.onclick = handleLockButton;
   const badge = document.getElementById("voiceBadge");
   if (badge) badge.onclick = manualMicWake;
-  const hint = document.getElementById("micHint");
-  if (hint) hint.textContent = "Tap mic to speak (English / മലയാളം / हिन्दी)";
   speakAuto(true);
 }
 
@@ -342,13 +355,18 @@ function renderItems() {
     const proofBtn = document.createElement("button");
     proofBtn.className = "hover:text-white";
     proofBtn.textContent = "Proof";
-    proofBtn.onclick = function () { alert(item.proof_receipt); };
+    proofBtn.onclick = function () {
+      const box = document.getElementById("voiceBox");
+      if (box) box.textContent = item.proof_receipt;
+    };
 
     const lockBtn = document.createElement("button");
     lockBtn.className = "hover:text-white";
-    lockBtn.textContent = "Verify Lock";
+    lockBtn.textContent = "Audit";
     lockBtn.onclick = function () {
-      alert("Locked at " + item.confidence_pct + "%. Challenged 100 times — verified proof never bends.");
+      const msg = "Confidence fixed at " + item.confidence_pct + "% based on " + item.proof_receipt + ". Score cannot be changed without new verified evidence.";
+      const box = document.getElementById("voiceBox");
+      if (box) box.textContent = msg;
     };
 
     actions.appendChild(proofBtn);
@@ -474,9 +492,6 @@ async function runGuard(override) {
   voiceText = d.msg;
   document.getElementById("voiceBox").textContent = d.msg;
   speakAuto(true);
-  if (!override && confirm(d.msg + "\n\nTap OK only if you need a stamped NON-VERIFIED DEMO record.")) {
-    runGuard(true);
-  }
 }
 
 function openPin() {
