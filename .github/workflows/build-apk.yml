@@ -52,10 +52,10 @@ jobs:
               compileSdk 34
               defaultConfig {
                   applicationId "com.gnvox.app"
-                  minSdk 24
+                  minSdk 28
                   targetSdk 34
-                  versionCode 8
-                  versionName "1.7"
+                  versionCode 10
+                  versionName "1.9"
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -98,6 +98,8 @@ jobs:
               <uses-permission android:name="android.permission.RECORD_AUDIO" />
               <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
               <uses-permission android:name="android.permission.CALL_PHONE" />
+              <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
+              <uses-permission android:name="android.permission.READ_PHONE_STATE" />
               <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
               <queries>
                   <package android:name="com.instagram.android" />
@@ -153,6 +155,12 @@ jobs:
                   fun setVipList(csv: String) {{
                       getSharedPreferences("gnvox_prefs", Context.MODE_PRIVATE)
                           .edit().putString("vip_list", csv).apply()
+                  }}
+
+                  @JavascriptInterface
+                  fun setBlockedList(csv: String) {{
+                      getSharedPreferences("gnvox_prefs", Context.MODE_PRIVATE)
+                          .edit().putString("blocked_list", csv).apply()
                   }}
 
                   @JavascriptInterface
@@ -233,9 +241,14 @@ jobs:
 
               override fun onCreate(savedInstanceState: Bundle?) {{
                   super.onCreate(savedInstanceState)
-                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ||
-                      ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {{
-                      ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CALL_PHONE), 101)
+                  val perms = arrayOf(
+                      Manifest.permission.RECORD_AUDIO,
+                      Manifest.permission.CALL_PHONE,
+                      Manifest.permission.ANSWER_PHONE_CALLS,
+                      Manifest.permission.READ_PHONE_STATE
+                  )
+                  if (perms.any {{ ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }}) {{
+                      ActivityCompat.requestPermissions(this, perms, 101)
                   }}
                   val enabled = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: ""
                   if (!enabled.contains(packageName)) {{
@@ -258,7 +271,7 @@ jobs:
                               return true
                           }}
                           val h = uri.host ?: ""
-                          if (h.contains("wa.me") || h.contains("whatsapp.com") || h.contains("spotify.com")) {{
+                          if (h.contains("wa.me") || h.contains("whatsapp.com") || h.contains("spotify.com") || h.contains("instagram.com")) {{
                               startActivity(Intent(Intent.ACTION_VIEW, uri))
                               return true
                           }}
@@ -282,6 +295,7 @@ jobs:
           import android.service.notification.NotificationListenerService
           import android.service.notification.StatusBarNotification
           import android.speech.tts.TextToSpeech
+          import android.telecom.TelecomManager
           import androidx.core.content.ContextCompat
           import org.json.JSONObject
           import java.net.HttpURLConnection
@@ -307,6 +321,26 @@ jobs:
                   super.onDestroy()
               }}
 
+              private fun postWebhook(appLabel: String, sender: String, text: String) {{
+                  thread {{
+                      try {{
+                          val url = URL("https://{host}/api/webhook/notify")
+                          val conn = url.openConnection() as HttpURLConnection
+                          conn.requestMethod = "POST"
+                          conn.setRequestProperty("Content-Type", "application/json")
+                          conn.doOutput = true
+                          val payload = JSONObject()
+                          payload.put("client", "live")
+                          payload.put("app", appLabel)
+                          payload.put("sender", sender)
+                          payload.put("text", text)
+                          conn.outputStream.use {{ it.write(payload.toString().toByteArray()) }}
+                          conn.responseCode
+                          conn.disconnect()
+                      }} catch (_: Exception) {{}}
+                  }}
+              }}
+
               override fun onNotificationPosted(sbn: StatusBarNotification) {{
                   val pkg = sbn.packageName ?: return
                   if (pkg == packageName || pkg == "android" || pkg == "com.android.systemui") return
@@ -326,19 +360,27 @@ jobs:
                   lastKey = dedupKey
 
                   val lower = "$sender $text".lowercase()
+                  val normalizedDigits = lower.replace(" ", "").replace("-", "")
                   val prefs = getSharedPreferences("gnvox_prefs", Context.MODE_PRIVATE)
-                  val vipCsv = prefs.getString("vip_list", "") ?: ""
-                  val vipNames = vipCsv.split(",").map {{ it.trim().lowercase() }}.filter {{ it.isNotEmpty() }}
-                  val isVip = vipNames.any {{ sender.lowercase().contains(it) }}
-                  val isEmergency = listOf("emergency", "hospital", "accident", "urgent", "help me", "asap", "ambulance").any {{ lower.contains(it) }}
 
-                  if (isVip || isEmergency) {{
-                      val spokenSender = sender.replace("Amma", "Umma", ignoreCase = true)
-                      val prefix = if (isEmergency) "Boss, emergency alert!" else "Boss, message from $spokenSender."
-                      tts?.speak("$prefix $spokenSender says: $text", TextToSpeech.QUEUE_ADD, null, "gnvox_alert")
-                  }}
+                  val isCallEvent = pkg.contains("dialer") || pkg.contains("telecom") || lower.contains("incoming call") || lower.contains("missed call")
+                  if (isCallEvent) {{
+                      val blockedCsv = prefs.getString("blocked_list", "") ?: ""
+                      val blockedTokens = blockedCsv.split(",").map {{ it.trim().lowercase() }}.filter {{ it.isNotEmpty() }}
+                      val isBlockedCaller = blockedTokens.any {{ tok ->
+                          sender.lowercase().contains(tok) || normalizedDigits.contains(tok)
+                      }}
+                      if (isBlockedCaller) {{
+                          if (ContextCompat.checkSelfPermission(this, Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED) {{
+                              try {{
+                                  val tm = getSystemService(Context.TELECOM_SERVICE) as TelecomManager
+                                  tm.endCall()
+                              }} catch (_: Exception) {{}}
+                          }}
+                          postWebhook("Call", sender, "Blocked call rejected automatically")
+                          return
+                      }}
 
-                  if (pkg.contains("dialer") || pkg.contains("telecom") || lower.contains("incoming call") || lower.contains("missed call")) {{
                       val cbCsv = prefs.getString("autocallback_list", "") ?: ""
                       cbCsv.split(",").forEach {{ pair ->
                           val parts = pair.split(":")
@@ -353,6 +395,24 @@ jobs:
                       }}
                   }}
 
+                  val vipCsv = prefs.getString("vip_list", "") ?: ""
+                  val vipNames = vipCsv.split(",").map {{ it.trim().lowercase() }}.filter {{ it.isNotEmpty() }}
+                  val isVip = vipNames.any {{ sender.lowercase().contains(it) }}
+                  val isEmergency = listOf("emergency", "hospital", "accident", "urgent", "help me", "asap", "ambulance").any {{ lower.contains(it) }}
+
+                  if (isVip || isEmergency) {{
+                      val spokenSender = sender.replace("Amma", "Umma", ignoreCase = true)
+                      val prefix = if (isEmergency) "Boss, emergency alert!" else "Boss, update from $spokenSender."
+                      tts?.speak("$prefix $spokenSender says: $text", TextToSpeech.QUEUE_ADD, null, "gnvox_alert")
+                      if (isVip && (lower.contains("story") || lower.contains("status") || lower.contains("reel"))) {{
+                          val launch = packageManager.getLaunchIntentForPackage(pkg)
+                          if (launch != null) {{
+                              launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                              startActivity(launch)
+                          }}
+                      }}
+                  }}
+
                   val appLabel = when {{
                       pkg.contains("whatsapp") -> "WhatsApp"
                       pkg.contains("telegram") -> "Telegram"
@@ -363,23 +423,7 @@ jobs:
                       pkg.contains("mms") || pkg.contains("messaging") -> "SMS"
                       else -> pkg.substringAfterLast('.')
                   }}
-                  thread {{
-                      try {{
-                          val url = URL("https://{host}/api/webhook/notify")
-                          val conn = url.openConnection() as HttpURLConnection
-                          conn.requestMethod = "POST"
-                          conn.setRequestProperty("Content-Type", "application/json")
-                          conn.doOutput = true
-                          val payload = JSONObject()
-                          payload.put("client", "live")
-                          payload.put("app", appLabel)
-                          payload.put("sender", sender)
-                          payload.put("text", text)
-                          conn.outputStream.use {{ it.write(payload.toString().toByteArray()) }}
-                          conn.responseCode
-                          conn.disconnect()
-                      }} catch (_: Exception) {{}}
-                  }}
+                  postWebhook(appLabel, sender, text)
               }}
           }}
           """
