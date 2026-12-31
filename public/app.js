@@ -6,7 +6,7 @@ let allItems = [];
 let voiceText = "";
 let lastSpoken = "";
 let pin = "";
-let activeAudio = null;
+let activeAudio = new Audio();
 let mediaRec = null;
 let audioChunks = [];
 let isRecording = false;
@@ -74,25 +74,21 @@ function fallbackSpeak(text, reason) {
 }
 
 function playBlobUrl(audioUrl) {
-  activeAudio = new Audio(audioUrl);
+  activeAudio.pause();
+  activeAudio.src = audioUrl;
   setStatus("● Speaking", false);
   activeAudio.onended = function () { setStatus("● Ready", false); };
   activeAudio.onerror = function () { setStatus("● Ready", false); };
   activeAudio.play().catch(function () {
     lastSpoken = "";
-    setStatus("● Ready", false);
+    fallbackSpeak(voiceText, "");
   });
 }
 
 async function speakAuto(force) {
-  if (!entered || !voiceText) return;
+  if (!voiceText) return;
   if (!force && voiceText === lastSpoken) return;
   lastSpoken = voiceText;
-
-  if (activeAudio) {
-    activeAudio.pause();
-    activeAudio = null;
-  }
 
   if (audioCache[voiceText]) {
     return playBlobUrl(audioCache[voiceText]);
@@ -167,6 +163,7 @@ function triggerMultilingualLock(raw) {
 }
 
 async function handleVoiceCommand(spoken) {
+  entered = true;
   const text = spoken.trim();
   if (!text) {
     setStatus("● No speech detected", false);
@@ -210,11 +207,14 @@ async function handleVoiceCommand(spoken) {
       setStatus("● Ready", false);
     }
   } catch (e) {
+    if (box) box.textContent = "Boss, connection interrupted. Please try again.";
     setStatus("● Ready", false);
   }
 }
 
 function sendTypedCmd() {
+  entered = true;
+  try { activeAudio.play().catch(function () {}); } catch (e) {}
   const inp = document.getElementById("cmdInput");
   if (!inp) return;
   const val = inp.value.trim();
@@ -223,17 +223,33 @@ function sendTypedCmd() {
   handleVoiceCommand(val);
 }
 
-async function manualMicWake() {
-  if (activeAudio) {
-    activeAudio.pause();
-    activeAudio = null;
+function fallbackBrowserSpeech() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    setStatus("● Use Input Bar Below", false);
+    return;
   }
+  const rec = new SR();
+  rec.lang = "en-IN";
+  rec.interimResults = false;
+  rec.onstart = function () { setStatus("● Listening...", true); };
+  rec.onresult = function (e) {
+    const t = e.results[0][0].transcript;
+    handleVoiceCommand(t);
+  };
+  rec.onerror = function () { setStatus("● Ready", false); };
+  rec.start();
+}
+
+async function manualMicWake() {
+  entered = true;
+  try { activeAudio.pause(); } catch (e) {}
   if (isRecording && mediaRec) {
     mediaRec.stop();
     return;
   }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    setStatus("● Use Input Bar Below", false);
+    fallbackBrowserSpeech();
     return;
   }
   try {
@@ -258,13 +274,13 @@ async function manualMicWake() {
           body: blob
         });
         const d = await res.json();
-        if (d.error) {
-          setStatus("● " + d.error.slice(0, 24), false);
+        if (d.error || !d.text) {
+          fallbackBrowserSpeech();
           return;
         }
-        await handleVoiceCommand(d.text || "");
+        await handleVoiceCommand(d.text);
       } catch (err) {
-        setStatus("● Network Error", false);
+        fallbackBrowserSpeech();
       }
     };
     isRecording = true;
@@ -274,20 +290,23 @@ async function manualMicWake() {
     if (hint) hint.textContent = "Speak clearly now, then tap red mic to send";
     setTimeout(function () {
       if (isRecording && mediaRec) mediaRec.stop();
-    }, 6000);
+    }, 5500);
   } catch (err) {
-    setStatus("● Mic Blocked (" + err.name + ")", false);
+    fallbackBrowserSpeech();
   }
 }
 
 function enterApp() {
   entered = true;
+  try { activeAudio.play().catch(function () {}); } catch (e) {}
   const ov = document.getElementById("entryOverlay");
   if (ov) ov.classList.add("hidden");
   const lockBtn = document.getElementById("lockBtn");
   if (lockBtn) lockBtn.onclick = handleLockButton;
   const badge = document.getElementById("voiceBadge");
-  if (badge) badge.onclick = manualMicWake;
+  if (badge) badge.onclick = function () { speakAuto(true); };
+  const box = document.getElementById("voiceBox");
+  if (box) box.onclick = function () { speakAuto(true); };
   speakAuto(true);
 }
 
