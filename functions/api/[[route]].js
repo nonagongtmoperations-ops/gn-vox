@@ -8,7 +8,7 @@ export async function onRequest(context) {
       headers: { "Content-Type": "application/json" }
     });
 
-  const noiseRx = /ongoing call|spam protection disabled|sensitive notification content hidden|checking for new messages|whatsapp web|backup in progress/i;
+  const noiseRx = /ongoing call|spam protection disabled|sensitive notification content hidden|checking for new messages|whatsapp web|backup in progress|missed messages/i;
   const lockRx = /\b(lock|locked|log|look|lok|seal|sealed)\b|ലോക്ക്|ചാറ്റ് ലോക്ക്|लॉक/i;
 
   function istTimeNow() {
@@ -92,7 +92,7 @@ export async function onRequest(context) {
       body: JSON.stringify({
         text: cleanSpeech,
         model_id: "eleven_multilingual_v2",
-        voice_settings: { stability: 0.35, similarity_boost: 0.82, style: 0.55, use_speaker_boost: true }
+        voice_settings: { stability: 0.72, similarity_boost: 0.82, style: 0.15, use_speaker_boost: true }
       })
     });
 
@@ -179,10 +179,18 @@ export async function onRequest(context) {
     let action = "NONE";
     let nextMode = mode;
 
-    if (/sleep on|turn on sleep|enable sleep|ഉറങ്ങാൻ|സ്ലീപ് ഓൺ|सोने जा|स्लीप ऑन/.test(lower)) {
+    if (/sleep\s*on|turn\s*on\s*sleep|enable\s*sleep|sleep\s*mode\s*on|turn\s*on\s*sleep\s*mode|ഉറങ്ങാൻ|സ്ലീപ് ഓൺ|सोने जा|स्लीप ऑन/.test(lower)) {
       await env.DB.prepare("UPDATE vault_state SET sleep_shield = 1 WHERE id = 1").run();
       action = "SLEEP_ON";
-    } else if (/sleep off|turn off sleep|wake up|disable sleep|സ്ലീപ് ഓഫ്|ഉണരുക|स्लीप ऑफ|जाग/.test(lower)) {
+      if (/notify|alert|urgent|call|msg|message/.test(lower)) {
+        return json({
+          action: "SLEEP_ON",
+          mode: nextMode,
+          sleepShield: true,
+          voice: "Sleep mode is now on, boss. I will silence casual messages and alert you out loud if any urgent message or call arrives."
+        });
+      }
+    } else if (/sleep\s*off|turn\s*off\s*sleep|wake\s*up|disable\s*sleep|turn\s*off\s*sleep\s*mode|സ്ലീപ് ഓഫ്|ഉണരുക|स्ലീप ऑफ|जाग/.test(lower)) {
       await env.DB.prepare("UPDATE vault_state SET sleep_shield = 0 WHERE id = 1").run();
       action = "SLEEP_OFF";
     } else if (/clinic|hospital|doctor|ക്ലിനിക്ക്|क्लिनिक/.test(lower)) {
@@ -203,12 +211,21 @@ export async function onRequest(context) {
     const st = await env.DB.prepare("SELECT sleep_shield FROM vault_state WHERE id = 1").first();
     const sleepShield = st ? st.sleep_shield === 1 : false;
 
+    if (action === "SLEEP_ON") {
+      return json({
+        action: "SLEEP_ON",
+        mode: nextMode,
+        sleepShield: true,
+        voice: "Sleep mode is now on, boss. I will only alert you for emergencies or watched contacts."
+      });
+    }
+
     if (items.length === 0) {
       return json({
         action,
         mode: nextMode,
         sleepShield,
-        voice: "Boss, there are zero real notifications in " + nextMode + " today. Everything is clear."
+        voice: "Boss, there are zero serious WhatsApp, Email, or Telegram messages right now. Everything is clear."
       });
     }
 
@@ -219,12 +236,13 @@ export async function onRequest(context) {
     const byUrgency = [...items].sort((a, b) => b.urgency_pct - a.urgency_pct);
     const top = byUrgency[0];
 
-    if (/^(yes|yeah|yep|sure|ok|okay|show me|i want|today|update|updates|all|അതെ|കാണിക്കൂ|हां|दिखाओ)/i.test(lower)) {
+    if (/^(yes|yeah|yep|sure|ok|okay|show me|i want|today|update|updates|all|അതെ|കാണിക്കൂ|हां|दिखाओ)/i.test(lower) && !/are you sure/.test(lower)) {
       const summaryLines = byUrgency.slice(0, 4).map((it, idx) => {
         const prefix = idx === 0 ? "First, highest priority: " : "Next, ";
         const tm = it.proof_receipt.match(/Time:\s*([^|]+)/);
         const when = tm ? tm[1].trim() : "today";
-        return prefix + it.title + " at " + when + ", message says " + it.detail + ", at " + it.urgency_pct + " percent urgency.";
+        const urgLabel = it.urgency_pct >= 50 ? (" at " + it.urgency_pct + " percent urgency") : " (casual message, low urgency)";
+        return prefix + it.title + " at " + when + ", saying " + it.detail + urgLabel + ".";
       });
       return json({
         action: "SHOW_TAB",
@@ -253,7 +271,7 @@ export async function onRequest(context) {
         action,
         mode: nextMode,
         sleepShield,
-        voice: "Boss, zero records match " + targetPct + " percent right now. Your top record is " + top.title + " at " + top.urgency_pct + " percent urgency."
+        voice: "Boss, zero records match " + targetPct + " percent right now."
       });
     }
 
@@ -263,26 +281,29 @@ export async function onRequest(context) {
         tab: top.bucket,
         mode: nextMode,
         sleepShield,
-        voice: "Boss, your highest priority record is " + top.title + ", message: " + top.detail + ", at " + top.confidence_pct + " percent confidence and " + top.urgency_pct + " percent urgency."
+        voice: top.urgency_pct >= 50
+          ? ("Boss, your highest priority message is " + top.title + ", saying " + top.detail + ", at " + top.urgency_pct + " percent urgency.")
+          : ("Boss, you have no urgent messages right now—only a casual note from " + top.title + " saying " + top.detail + ".")
       });
     }
 
-    if (/whatsapp|telegram|instagram|email|truecaller|new msg|new message|recent|latest|check/.test(lower)) {
+    if (/whatsapp|telegram|instagram|email|truecaller|new|recent|latest|check|msg|message|any/.test(lower)) {
       const recentList = items.slice(0, 3).map((m) => {
         const tm = m.proof_receipt.match(/Time:\s*([^|]+)/);
         const when = tm ? tm[1].trim() : "today";
-        return m.title + " at " + when + " saying " + m.detail + " (" + m.urgency_pct + " percent urgency)";
+        const urgNote = m.urgency_pct >= 50 ? (" (" + m.urgency_pct + " percent urgent)") : " (casual, not urgent)";
+        return m.title + " at " + when + " saying " + m.detail + urgNote;
       });
       return json({
         action: "SHOW_TAB",
         tab: items[0].bucket,
         mode: nextMode,
         sleepShield,
-        voice: "Boss, here are your latest messages: " + recentList.join(". Next, ")
+        voice: "Boss, here are your latest messages: " + recentList.join(". Next, ") + "."
       });
     }
 
-    if (/family|urgent|amma|msg|message|who|home|mom|dad|achan/.test(lower)) {
+    if (/family|urgent|amma|who|home|mom|dad|achan/.test(lower)) {
       const target = urgentFam[0] || top;
       const timeMatch = target.proof_receipt.match(/Time:\s*([^|]+)/);
       const sentTime = timeMatch ? timeMatch[1].trim() : "today";
@@ -291,7 +312,7 @@ export async function onRequest(context) {
         tab: target.bucket,
         mode: nextMode,
         sleepShield,
-        voice: "Boss, " + target.title + " sent a message at " + sentTime + " saying: " + target.detail + ". Urgency is " + target.urgency_pct + " percent."
+        voice: "Boss, " + target.title + " sent a message at " + sentTime + " saying: " + target.detail + "."
       });
     }
 
@@ -302,7 +323,7 @@ export async function onRequest(context) {
         mode: nextMode,
         sleepShield,
         voice: blocked.length > 0
-          ? ("Boss, you have " + blocked.length + " blocked spam " + (blocked.length === 1 ? "record" : "records") + ": " + blocked[0].title + " (" + blocked[0].detail + ").")
+          ? ("Boss, you have " + blocked.length + " blocked spam " + (blocked.length === 1 ? "record" : "records") + ": " + blocked[0].title + ".")
           : "Boss, zero spam numbers blocked today."
       });
     }
@@ -314,8 +335,20 @@ export async function onRequest(context) {
         mode: nextMode,
         sleepShield,
         voice: review.length > 0
-          ? ("Boss, you have " + review.length + " partial " + (review.length === 1 ? "inquiry" : "inquiries") + ": " + review[0].title + ", message: " + review[0].detail + ", at " + review[0].urgency_pct + " percent urgency.")
-          : "Boss, zero partial inquiries waiting for review."
+          ? ("Boss, you have " + review.length + " items in review: " + review[0].title + ", message: " + review[0].detail + ".")
+          : "Boss, zero items waiting in review."
+      });
+    }
+
+    if (/are you sure/.test(lower)) {
+      const tMatch = top.proof_receipt.match(/Time:\s*([^|]+)/);
+      const whenStr = tMatch ? tMatch[1].trim() : "today";
+      return json({
+        action: "SHOW_TAB",
+        tab: top.bucket,
+        mode: nextMode,
+        sleepShield,
+        voice: "Yes boss, I am sure. " + top.title + " arrived at " + whenStr + " saying " + top.detail + ", verified via " + top.proof_receipt + "."
       });
     }
 
@@ -324,8 +357,8 @@ export async function onRequest(context) {
         const sysPrompt =
           "You are " + profile.aide_name + ", a loyal personal operations aide inside GN-VOX. " +
           "RULE 1: Address the user respectfully as 'boss' (or 'ബോസ്' in Malayalam, 'बॉस' in Hindi). " +
-          "RULE 2: Reply 100% in the SAME language as the user (English, Malayalam, or Hindi). Never reveal internal lock commands. " +
-          "RULE 3: Always state WHO sent the message, WHAT the message says, WHEN it arrived (from proof_receipt), and the exact URGENCY % from the LIVE D1 DATABASE below. Keep it crisp (2-3 spoken sentences). " +
+          "RULE 2: Reply 100% in the SAME language as the user (English, Malayalam, or Hindi). Never start with 'Yes boss, I am sure' unless the user asks 'are you sure'. " +
+          "RULE 3: State WHO sent the message, WHICH app (WhatsApp/Email/Telegram), WHAT it says, and WHEN it arrived from the LIVE D1 DATABASE below. Only mention urgency % if urgency_pct >= 50. Keep it crisp (2 sentences). " +
           "LIVE D1 DATABASE: " + JSON.stringify(items.slice(0, 6));
 
         const aiOut = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
@@ -342,14 +375,12 @@ export async function onRequest(context) {
       } catch (err) {}
     }
 
-    const tMatch = top.proof_receipt.match(/Time:\s*([^|]+)/);
-    const whenStr = tMatch ? tMatch[1].trim() : "today";
     return json({
       action: "SHOW_TAB",
       tab: top.bucket,
       mode: nextMode,
       sleepShield,
-      voice: "Yes boss, I am sure. " + top.title + " sent at " + whenStr + ": " + top.detail + ", locked at " + top.confidence_pct + " percent confidence and " + top.urgency_pct + " percent urgency."
+      voice: "Boss, your latest message is from " + top.title + " saying " + top.detail + "."
     });
   }
 
@@ -360,10 +391,18 @@ export async function onRequest(context) {
     const text = String(body.text || "").trim();
     const appName = String(body.app || "WhatsApp").trim();
     const lower = (sender + " " + text).toLowerCase();
+    const appLower = appName.toLowerCase();
     const nowTime = istTimeNow();
 
     if (noiseRx.test(lower)) {
       return json({ ok: true, ignored: "status_banner" });
+    }
+
+    const isSeriousChannel = /whatsapp|email|telegram|call|sms/.test(appLower);
+    const isCasualSocial = /snapchat|instagram|facebook|youtube|android/.test(appLower);
+
+    if (isCasualSocial && !/urgent|emergency|hospital|accident/.test(lower)) {
+      return json({ ok: true, ignored: "casual_social_app" });
     }
 
     const existing = await env.DB.prepare(
@@ -379,35 +418,36 @@ export async function onRequest(context) {
 
     const isFamily = /daughter|mom|dad|wife|husband|home|amma|achan/.test(lower) ? 1 : 0;
     const isVagueCall = /call me|are you free|need to talk|talk to you/.test(lower);
-    const isEmergency = /urgent|emergency|hospital|accident|help|asap|right now/.test(lower);
+    const isTrueEmergency = /emergency|hospital|accident|help me|need help|urgent|asap|right now|ambulance|police|danger/.test(lower);
+    const isBusinessSerious = /payment|invoice|meeting|appointment|booking|quote|price|budget/.test(lower);
     const hasPhone = /(\+91)?[6-9]\d{9}/.test(text.replace(/\s+/g, ""));
-    const isSpam = /loan|casino|betting|lottery|win cash|free gift|otp/.test(lower);
+    const isSpam = /loan|casino|betting|lottery|win cash|free gift|otp|offer|promo/.test(lower);
 
     let bucket = "CHANCE";
-    let confidence = 54;
-    let urgency = 45;
-    let reason = "Single incoming message";
+    let confidence = 20;
+    let urgency = 15;
+    let reason = "Casual message (Low urgency)";
 
     if (isSpam) {
       bucket = "BLOCKED";
-      confidence = 12;
-      urgency = 10;
-      reason = "Spam keyword pattern blocked";
-    } else if (isEmergency || burstCount >= 3 || (isFamily && isVagueCall)) {
+      confidence = 10;
+      urgency = 5;
+      reason = "Spam pattern blocked";
+    } else if (isSeriousChannel && (isTrueEmergency || (isFamily && isVagueCall) || (isFamily && burstCount >= 3))) {
       bucket = "VERIFIED";
-      confidence = 96;
-      urgency = 88;
-      reason = burstCount >= 3 ? ("Burst alert: " + burstCount + " messages from " + sender) : "High-priority VIP / urgent trigger";
-    } else if (isVagueCall) {
+      confidence = 98;
+      urgency = 98;
+      reason = "EMERGENCY ALERT on " + appName;
+    } else if (isSeriousChannel && (isBusinessSerious || (hasPhone && text.length >= 8))) {
+      bucket = "VERIFIED";
+      confidence = 95;
+      urgency = 85;
+      reason = "Verified serious inquiry on " + appName;
+    } else if (isSeriousChannel && isVagueCall) {
       bucket = "CHANCE";
       confidence = 55;
       urgency = 50;
-      reason = "50% Urgent: Single vague call request";
-    } else if (hasPhone && text.length >= 8) {
-      bucket = "VERIFIED";
-      confidence = 95;
-      urgency = 65;
-      reason = "Verified +91 mobile & inquiry details";
+      reason = "50% Urgent: Call request on " + appName;
     }
 
     const newTitle = appName + ": " + sender + (burstCount > 1 ? " (" + burstCount + "x)" : "");
