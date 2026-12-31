@@ -253,7 +253,9 @@ export async function onRequest(context) {
       });
     }
 
-    const pctMatch = lower.match(/\b(\d{1,3})\s*(?:%|percent)?/);
+        const allDigits = lower.replace(/\D+/g, "");
+    const pctMatch = allDigits.length < 7 ? lower.match(/\b(\d{1,3})\s*(?:%|percent)?/) : null;
+
     if (pctMatch) {
       const targetPct = parseInt(pctMatch[1], 10);
       const exactMatches = items.filter((i) => Math.abs(i.confidence_pct - targetPct) <= 5 || Math.abs(i.urgency_pct - targetPct) <= 5);
