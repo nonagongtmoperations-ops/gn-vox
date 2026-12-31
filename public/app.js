@@ -3,40 +3,52 @@ let topic = "leads";
 let voiceText = "";
 let lastSpoken = "";
 let pin = "";
+let activeAudio = null;
 
 function apiPath(route) {
   return ["", "api", route].join("/");
 }
 
-function pickWarmVoice() {
-  if (!("speechSynthesis" in window)) return null;
-  const voices = window.speechSynthesis.getVoices();
-  return voices.find(function (v) {
-    return /Google UK English Male|Google US English|en-IN|Natural|Neural/i.test(v.name);
-  }) || voices.find(function (v) {
-    return v.lang && v.lang.startsWith("en");
-  }) || null;
-}
-
-function speakAuto(force) {
-  if (!("speechSynthesis" in window) || !voiceText) return;
-  if (!force && voiceText === lastSpoken) return;
+function fallbackSpeak(text) {
+  if (!("speechSynthesis" in window) || !text) return;
   window.speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(voiceText);
-  const chosen = pickWarmVoice();
-  if (chosen) u.voice = chosen;
-  u.rate = 0.94;
-  u.pitch = 1.02;
-  u.onstart = function () { lastSpoken = voiceText; };
+  const u = new SpeechSynthesisUtterance(text);
+  u.rate = 1.12;
   window.speechSynthesis.speak(u);
 }
 
-if ("speechSynthesis" in window) {
-  window.speechSynthesis.onvoiceschanged = function () { pickWarmVoice(); };
+async function speakAuto(force) {
+  if (!voiceText) return;
+  if (!force && voiceText === lastSpoken) return;
+  lastSpoken = voiceText;
+
+  if (activeAudio) {
+    activeAudio.pause();
+    activeAudio = null;
+  }
+
+  try {
+    const res = await fetch(apiPath("tts"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: voiceText })
+    });
+    if (!res.ok) {
+      return fallbackSpeak(voiceText);
+    }
+    const blob = await res.blob();
+    const audioUrl = URL.createObjectURL(blob);
+    activeAudio = new Audio(audioUrl);
+    activeAudio.play().catch(function () {
+      lastSpoken = "";
+    });
+  } catch (e) {
+    fallbackSpeak(voiceText);
+  }
 }
 
 document.addEventListener("pointerdown", function () {
-  speakAuto(false);
+  speakAuto(true);
 }, { once: true });
 
 async function refresh() {
