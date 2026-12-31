@@ -1,7 +1,6 @@
 localStorage.removeItem("gnvox_locked");
 let unlocked = true;
 let entered = false;
-let handsFree = true;
 let alexaActive = true;
 let notifyUrgentLive = false;
 let vipWatchList = JSON.parse(localStorage.getItem("gnvox_vip_watch") || "[]");
@@ -16,12 +15,10 @@ let allItems = [];
 let voiceText = "";
 let lastSpoken = "";
 let isSpeaking = false;
+let isListening = false;
 let pin = "";
 let activeAudio = new Audio();
-let mediaRec = null;
-let audioChunks = [];
-let isRecording = false;
-let audioCtx = null;
+let speechRec = null;
 const audioCache = {};
 
 function apiPath(route) {
@@ -47,29 +44,6 @@ function updateHeaderBadges() {
   }
 }
 
-function sealChatNow(customMsg) {
-  unlocked = false;
-  handsFree = false;
-  awaitingUpdateReply = false;
-  awaitingNewName = false;
-  activeTab = "BLOCKED";
-  updateHeaderBadges();
-  const msg = customMsg || "Understood boss. Private records are now sealed.";
-  voiceText = msg;
-  const box = document.getElementById("voiceBox");
-  if (box) box.textContent = msg;
-  refresh(false);
-  speakAuto(true);
-}
-
-function handleLockButton() {
-  if (unlocked) {
-    sealChatNow();
-  } else {
-    openPin();
-  }
-}
-
 function setStatus(txt, active) {
   const b = document.getElementById("voiceBadge");
   if (b) b.textContent = txt;
@@ -83,27 +57,83 @@ function setStatus(txt, active) {
   }
 }
 
-function afterSpeechEnds() {
-  isSpeaking = false;
-  if (!alexaActive) {
-    setStatus("● Off (Say 'Hey " + aideName + " activate')", false);
-  } else {
-    setStatus("● Ready (" + (aideName !== "Aide" ? "Say 'Hey " + aideName + "'" : "Tap Mic") + ")", false);
-  }
-  if (entered && handsFree && unlocked && !isRecording) {
-    setTimeout(function () {
-      if (handsFree && unlocked && !isRecording && !isSpeaking) {
-        manualMicWake(true);
-      }
-    }, 500);
+function stopOnDeviceListener() {
+  isListening = false;
+  if (speechRec) {
+    try { speechRec.onend = null; speechRec.stop(); } catch (e) {}
+    speechRec = null;
   }
 }
 
-function fallbackSpeak(text, reason) {
-  if (reason) {
-    const box = document.getElementById("voiceBox");
-    if (box) box.textContent = "[" + reason + "] " + text;
+function startOnDeviceListener() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR || !entered || !unlocked || isSpeaking || isListening) return;
+
+  stopOnDeviceListener();
+  const rec = new SR();
+  speechRec = rec;
+  rec.lang = "en-IN";
+  rec.continuous = false;
+  rec.interimResults = false;
+  rec.maxAlternatives = 1;
+
+  rec.onstart = function () {
+    isListening = true;
+    setStatus(
+      !alexaActive
+        ? ("● Standby (Say 'Hey " + aideName + " activate')")
+        : aideName !== "Aide"
+          ? ("● Ready ('Hey " + aideName + "')")
+          : "● Listening...",
+      alexaActive
+    );
+  };
+
+  rec.onresult = function (e) {
+    isListening = false;
+    const transcript = (e.results && e.results[0] && e.results[0][0]) ? e.results[0][0].transcript : "";
+    if (transcript) {
+      handleVoiceCommand(transcript, true);
+    } else if (!isSpeaking) {
+      setTimeout(startOnDeviceListener, 300);
+    }
+  };
+
+  rec.onerror = function () {
+    isListening = false;
+    if (entered && unlocked && !isSpeaking) {
+      setTimeout(startOnDeviceListener, 600);
+    }
+  };
+
+  rec.onend = function () {
+    isListening = false;
+    if (entered && unlocked && !isSpeaking) {
+      setTimeout(startOnDeviceListener, 350);
+    }
+  };
+
+  try {
+    rec.start();
+  } catch (e) {
+    isListening = false;
   }
+}
+
+function afterSpeechEnds() {
+  isSpeaking = false;
+  setStatus(
+    !alexaActive
+      ? ("● Off (Say 'Hey " + aideName + " activate')")
+      : ("● Ready (" + (aideName !== "Aide" ? "Say 'Hey " + aideName + "'" : "Tap Mic") + ")"),
+    false
+  );
+  if (entered && unlocked) {
+    setTimeout(startOnDeviceListener, 400);
+  }
+}
+
+function fallbackSpeak(text) {
   if (!("speechSynthesis" in window) || !text) {
     afterSpeechEnds();
     return;
@@ -118,6 +148,7 @@ function fallbackSpeak(text, reason) {
 }
 
 function playBlobUrl(audioUrl) {
+  stopOnDeviceListener();
   try {
     activeAudio.pause();
     activeAudio.currentTime = 0;
@@ -129,7 +160,7 @@ function playBlobUrl(audioUrl) {
   activeAudio.onerror = afterSpeechEnds;
   activeAudio.play().catch(function () {
     lastSpoken = "";
-    fallbackSpeak(voiceText, "");
+    fallbackSpeak(voiceText);
   });
 }
 
@@ -138,10 +169,7 @@ async function speakAuto(force) {
   if (!force && voiceText === lastSpoken) return;
   lastSpoken = voiceText;
   isSpeaking = true;
-
-  if (isRecording && mediaRec && mediaRec.state === "recording") {
-    try { mediaRec.stop(); } catch (e) {}
-  }
+  stopOnDeviceListener();
 
   if (audioCache[voiceText]) {
     return playBlobUrl(audioCache[voiceText]);
@@ -156,15 +184,37 @@ async function speakAuto(force) {
       body: JSON.stringify({ text: voiceText })
     });
     if (!res.ok) {
-      const errData = await res.json().catch(function () { return {}; });
-      return fallbackSpeak(voiceText, errData.reason || ("HTTP " + res.status));
+      return fallbackSpeak(voiceText);
     }
     const blob = await res.blob();
     const audioUrl = URL.createObjectURL(blob);
     audioCache[voiceText] = audioUrl;
     playBlobUrl(audioUrl);
   } catch (e) {
-    fallbackSpeak(voiceText, "Network Error");
+    fallbackSpeak(voiceText);
+  }
+}
+
+function sealChatNow(customMsg) {
+  unlocked = false;
+  awaitingUpdateReply = false;
+  awaitingNewName = false;
+  activeTab = "BLOCKED";
+  stopOnDeviceListener();
+  updateHeaderBadges();
+  const msg = customMsg || "Understood boss. Private records are now sealed.";
+  voiceText = msg;
+  const box = document.getElementById("voiceBox");
+  if (box) box.textContent = msg;
+  refresh(false);
+  speakAuto(true);
+}
+
+function handleLockButton() {
+  if (unlocked) {
+    sealChatNow();
+  } else {
+    openPin();
   }
 }
 
@@ -226,18 +276,26 @@ function triggerMultilingualLock(raw) {
   sealChatNow(lockMsg);
 }
 
+function normalizeContactKey(name) {
+  const n = name.toLowerCase().trim();
+  if (/^(amma|umma|a ma|ama|mom|mother)$/.test(n)) return "amma";
+  if (/^(achan|acha|dad|father|papa)$/.test(n)) return "achan";
+  return n;
+}
+
 function tryVoiceCall(raw) {
   const lower = raw.toLowerCase();
   const contacts = JSON.parse(localStorage.getItem("gnvox_contacts") || "{}");
 
-  const saveMatch = raw.match(/(?:save|add|store)\s+([a-zA-Z\u0D00-\u0D7F\u0900-\u097F]{2,20})(?:'s)?\s*(?:number|phone|contact)?\s*(?:is|as|to)?\s*(\+?\d[\d\s-]{8,14})/i);
+  const saveMatch = raw.match(/(?:save|say|set|add|store)\s+([a-zA-Z\u0D00-\u0D7F\u0900-\u097F\s]{2,20}?)(?:'s)?\s*(?:number|phone|contact)?\s*(?:is|as|to)?\s*(\+?\d[\d\s-]{8,14})/i);
   if (saveMatch) {
-    const cName = saveMatch[1].trim();
+    const cLabel = saveMatch[1].trim();
+    const cKey = normalizeContactKey(cLabel);
     const cNum = saveMatch[2].replace(/\D+/g, "").slice(-10);
     if (cNum.length === 10) {
-      contacts[cName.toLowerCase()] = cNum;
+      contacts[cKey] = cNum;
       localStorage.setItem("gnvox_contacts", JSON.stringify(contacts));
-      const msg = "Saved " + cName + "'s number as " + cNum + ", boss. Say Call " + cName + " anytime.";
+      const msg = "Saved " + cLabel + "'s number as " + cNum + ", boss. Say Call " + cLabel + " anytime.";
       voiceText = msg;
       const box = document.getElementById("voiceBox");
       if (box) box.textContent = msg;
@@ -261,12 +319,13 @@ function tryVoiceCall(raw) {
     return true;
   }
 
-  const nameMatch = raw.match(/(?:call|dial|ring|വിളിക്കൂ|കോൾ|कॉल)\s+([a-zA-Z\u0D00-\u0D7F\u0900-\u097F]{2,20})/i);
-  const targetName = nameMatch ? nameMatch[1].trim() : "";
+  const nameMatch = raw.match(/(?:call|dial|ring|വിളിക്കൂ|കോൾ|कॉल)\s+([a-zA-Z\u0D00-\u0D7F\u0900-\u097F\s]{2,20})/i);
+  const targetLabel = nameMatch ? nameMatch[1].trim() : "";
+  const targetKey = normalizeContactKey(targetLabel);
 
-  if (targetName && contacts[targetName.toLowerCase()]) {
-    const savedNum = contacts[targetName.toLowerCase()];
-    const msg = "Calling " + targetName + " now, boss.";
+  if (targetKey && contacts[targetKey]) {
+    const savedNum = contacts[targetKey];
+    const msg = "Calling " + targetLabel + " now, boss.";
     voiceText = msg;
     const box = document.getElementById("voiceBox");
     if (box) box.textContent = msg;
@@ -276,8 +335,8 @@ function tryVoiceCall(raw) {
   }
 
   const matchedItem = allItems.find(function (i) {
-    return targetName && (i.title + " " + i.detail).toLowerCase().includes(targetName.toLowerCase());
-  }) || allItems[0];
+    return targetLabel && (i.title + " " + i.detail).toLowerCase().includes(targetLabel.toLowerCase());
+  });
 
   if (matchedItem) {
     const foundPhone = (matchedItem.title + " " + matchedItem.detail).replace(/\s+/g, "").match(/(\+91)?([6-9]\d{9})/);
@@ -292,8 +351,8 @@ function tryVoiceCall(raw) {
     }
   }
 
-  const who = targetName || "that contact";
-  const msg = "Boss, I don't have " + who + "'s number saved yet. Say Save " + who + " number followed by the 10 digits, or tell me the number directly.";
+  const who = targetLabel || "that contact";
+  const msg = "Boss, I don't have " + who + "'s number saved yet. Type or say Save " + who + " number followed by the 10 digits.";
   voiceText = msg;
   const box = document.getElementById("voiceBox");
   if (box) box.textContent = msg;
@@ -316,7 +375,7 @@ function stripWakePrefix(raw) {
   return cleaned || ("Yes boss, " + aideName + " is active and listening.");
 }
 
-async function handleVoiceCommand(spoken, fromAutoLoop) {
+async function handleVoiceCommand(spoken, fromWakeLoop) {
   entered = true;
   const rawText = spoken.trim();
   if (!rawText) {
@@ -337,7 +396,6 @@ async function handleVoiceCommand(spoken, fromAutoLoop) {
   if (!alexaActive) {
     if (wakePresent && /\b(activate|active|turn on|wake up|start|on|ആക്ടിവേറ്റ്|ഓൺ|चालू)\b/.test(lower)) {
       alexaActive = true;
-      handsFree = true;
       updateHeaderBadges();
       const msg = "I am active now, boss. How can I help you?";
       voiceText = msg;
@@ -373,7 +431,7 @@ async function handleVoiceCommand(spoken, fromAutoLoop) {
   const isNamingCmd = /(?:your\s+name\s+is|call\s+you|name\s+you|change\s+(?:your\s+)?name|rename\s+you|new\s+name|പേര്|नाम\s*बदल)/i.test(rawText);
   const isLockCmd = unlocked && isLockCommand(rawText);
 
-  if (fromAutoLoop && unlocked && aideName !== "Aide" && !wakePresent && !isUpdateAnswer && !isNamingCmd && !isLockCmd) {
+  if (fromWakeLoop && unlocked && aideName !== "Aide" && !wakePresent && !isUpdateAnswer && !isNamingCmd && !isLockCmd) {
     afterSpeechEnds();
     return;
   }
@@ -492,138 +550,42 @@ function sendTypedCmd() {
   handleVoiceCommand(val, false);
 }
 
-function fallbackBrowserSpeech(fromAutoLoop) {
+function manualMicWake() {
+  entered = true;
+  alexaActive = true;
+  updateHeaderBadges();
+  stopOnDeviceListener();
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) {
-    afterSpeechEnds();
+    setStatus("● Type Command Below", false);
     return;
   }
   const rec = new SR();
+  speechRec = rec;
   rec.lang = "en-IN";
   rec.interimResults = false;
-  rec.maxAlternatives = 1;
-  rec.onstart = function () { setStatus("● Listening (Speak freely)...", true); };
-  rec.onresult = function (e) {
-    const t = e.results[0][0].transcript;
-    handleVoiceCommand(t, fromAutoLoop);
+  rec.onstart = function () {
+    isListening = true;
+    setStatus("● Speak Now...", true);
   };
-  rec.onerror = function () { afterSpeechEnds(); };
-  rec.start();
-}
-
-async function manualMicWake(autoTriggered) {
-  entered = true;
-  if (!autoTriggered) {
-    handsFree = true;
-    alexaActive = true;
-    updateHeaderBadges();
-  }
-  if (isSpeaking) return;
-
-  if (isRecording && mediaRec) {
-    mediaRec.stop();
-    return;
-  }
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    fallbackBrowserSpeech(Boolean(autoTriggered));
-    return;
-  }
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    audioChunks = [];
-    const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "";
-    mediaRec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
-
-    let heardSpeech = false;
-    let silenceStart = Date.now();
-    const recordStart = Date.now();
-    let monitorTimer = null;
-
-    try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (Ctx) {
-        if (!audioCtx) audioCtx = new Ctx();
-        if (audioCtx.state === "suspended") await audioCtx.resume();
-        const src = audioCtx.createMediaStreamSource(stream);
-        const analyser = audioCtx.createAnalyser();
-        analyser.fftSize = 512;
-        src.connect(analyser);
-        const dataArr = new Uint8Array(analyser.frequencyBinCount);
-
-        monitorTimer = setInterval(function () {
-          if (!isRecording) return;
-          analyser.getByteFrequencyData(dataArr);
-          let sum = 0;
-          for (let i = 0; i < dataArr.length; i++) sum += dataArr[i];
-          const avg = sum / dataArr.length;
-
-          if (avg > 15) {
-            heardSpeech = true;
-            silenceStart = Date.now();
-            setStatus("● Hearing you (Finish speaking)...", true);
-          } else {
-            const silentMs = Date.now() - silenceStart;
-            const totalMs = Date.now() - recordStart;
-            if ((heardSpeech && silentMs > 1500) || (!heardSpeech && totalMs > 6000) || totalMs > 25000) {
-              if (mediaRec && mediaRec.state === "recording") mediaRec.stop();
-            }
-          }
-        }, 150);
-      }
-    } catch (e) {}
-
-    mediaRec.ondataavailable = function (e) {
-      if (e.data && e.data.size > 0) audioChunks.push(e.data);
-    };
-    mediaRec.onstop = async function () {
-      isRecording = false;
-      if (monitorTimer) clearInterval(monitorTimer);
-      stream.getTracks().forEach(function (t) { t.stop(); });
-      const hint = document.getElementById("micHint");
-      if (hint) {
-        hint.textContent = alexaActive
-          ? ("Say 'Hey " + aideName + "' • 'Hey " + aideName + " turn off' to sleep")
-          : ("Off • Say 'Hey " + aideName + " activate' to wake");
-      }
-      if (!heardSpeech && autoTriggered) {
-        afterSpeechEnds();
-        return;
-      }
-      setStatus("● Processing...", false);
-      const blob = new Blob(audioChunks, { type: mediaRec.mimeType || "audio/webm" });
-      try {
-        const res = await fetch(apiPath("transcribe"), {
-          method: "POST",
-          body: blob
-        });
-        const d = await res.json();
-        if (d.error || !d.text) {
-          afterSpeechEnds();
-          return;
-        }
-        await handleVoiceCommand(d.text, Boolean(autoTriggered));
-      } catch (err) {
-        afterSpeechEnds();
-      }
-    };
-    isRecording = true;
-    mediaRec.start(250);
-    setStatus(
-      !alexaActive
-        ? ("● Standby (Say 'Hey " + aideName + " activate')")
-        : autoTriggered
-          ? ("● Listening for 'Hey " + aideName + "'")
-          : "● Speak full sentence...",
-      alexaActive
-    );
-  } catch (err) {
-    fallbackBrowserSpeech(Boolean(autoTriggered));
-  }
+  rec.onresult = function (e) {
+    isListening = false;
+    const t = e.results[0][0].transcript;
+    handleVoiceCommand(t, false);
+  };
+  rec.onerror = function () {
+    isListening = false;
+    afterSpeechEnds();
+  };
+  rec.onend = function () {
+    isListening = false;
+    if (!isSpeaking) afterSpeechEnds();
+  };
+  try { rec.start(); } catch (e) {}
 }
 
 function enterApp() {
   entered = true;
-  handsFree = true;
   alexaActive = true;
   if (unlocked) awaitingUpdateReply = true;
   try { activeAudio.play().catch(function () {}); } catch (e) {}
@@ -632,7 +594,7 @@ function enterApp() {
   const lockBtn = document.getElementById("lockBtn");
   if (lockBtn) lockBtn.onclick = handleLockButton;
   const badge = document.getElementById("voiceBadge");
-  if (badge) badge.onclick = function () { manualMicWake(false); };
+  if (badge) badge.onclick = function () { manualMicWake(); };
   const box = document.getElementById("voiceBox");
   if (box) box.onclick = function () { speakAuto(true); };
   speakAuto(true);
@@ -749,7 +711,6 @@ async function verifyCode(codeStr) {
   const d = await res.json();
   if (d.unlocked) {
     unlocked = true;
-    handsFree = true;
     alexaActive = true;
     awaitingUpdateReply = true;
     if (d.aideName) {
@@ -926,7 +887,7 @@ async function tapKey(k) {
 });
 
 setInterval(function () {
-  if (entered && !isRecording && !isSpeaking) refresh(false);
+  if (entered && !isSpeaking) refresh(false);
 }, 4000);
 
 refresh(false);
