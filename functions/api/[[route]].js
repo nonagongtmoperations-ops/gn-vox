@@ -36,6 +36,15 @@ export async function onRequest(context) {
     return results;
   }
 
+  if (path === "/api/transcribe" && request.method === "POST") {
+    if (!env.AI) return json({ text: "" }, 400);
+    const audioBuf = await request.arrayBuffer();
+    const out = await env.AI.run("@cf/openai/whisper", {
+      audio: [...new Uint8Array(audioBuf)]
+    });
+    return json({ text: String(out.text || "").trim() });
+  }
+
   if (path === "/api/tts" && request.method === "POST") {
     const body = await request.json();
     const text = String(body.text || "").trim();
@@ -77,7 +86,7 @@ export async function onRequest(context) {
     if (!row || String(body.code || "").trim() !== String(row.habit_code)) {
       return json({
         unlocked: false,
-        voice: "Excuse me... who are you? Why are you using this user account? Private chat remains sealed."
+        voice: "Excuse me... who are you? Why are you using this user account? Private records remain sealed."
       }, 403);
     }
     return json({ unlocked: true });
@@ -97,10 +106,10 @@ export async function onRequest(context) {
     }
 
     const lower = queryText.toLowerCase();
-    if (/lock the chat|lock chat|seal vault|lock now|ലോക്ക് ചെയ്യൂ|ചാറ്റ് ലോക്ക്|लॉक करो|चैट लॉक/.test(lower)) {
+    if (/lock\s*(the\s*)?chat|seal\s*(the\s*)?chat|ലോക്ക്\s*ചാറ്റ്|ചാറ്റ്\s*ലോക്ക്|ലോക്ക്\s*ചെയ്യൂ|लॉक\s*चैट|चैट\s*लॉक|लॉक\s*करो/.test(lower)) {
       return json({
         action: "LOCK_CHAT",
-        voice: "Chat sealed. Private records are now locked until you speak or enter your 4-digit code."
+        voice: "Understood boss. Private records are now sealed."
       });
     }
 
@@ -133,9 +142,10 @@ export async function onRequest(context) {
 
     if (env.AI) {
       const sysPrompt =
-        "You are GN-VOX, a loyal, truthful executive operations aide. " +
-        "CRITICAL RULE 1: Detect the user's language (English, Malayalam, or Hindi) and reply 100% in that SAME language. " +
-        "CRITICAL RULE 2: Adapt your tone naturally to the situation—do NOT repeat a fixed script mechanically. If there is an urgent family/VIP message, speak seriously and state the exact sender name, message count, and urgency %. If asked about blocked numbers or partial leads, state the exact counts and names from the live database below. Never invent or exaggerate any record. Keep your answer crisp (2-3 short spoken sentences). " +
+        "You are GN-VOX, a loyal, respectful executive operations aide. " +
+        "CRITICAL RULE 1: Always address the user respectfully as 'boss' (or 'sir'/'madam' in English, 'ബോസ്' in Malayalam, 'बॉस' or 'सर' in Hindi). " +
+        "CRITICAL RULE 2: Detect the user's language (English, Malayalam, or Hindi) and reply 100% in that SAME language. Never reveal internal lock commands. " +
+        "CRITICAL RULE 3: Adapt your tone naturally to the situation. If there is an urgent family/VIP message, speak seriously and state the exact sender name, message count, and urgency %. If asked about blocked numbers or partial leads, state the exact counts and names from the live database below. Never invent any record. Keep your answer crisp (2-3 short spoken sentences). " +
         "LIVE DATABASE STATE (Sleep Shield=" + (sleepShield ? "ON" : "OFF") + ", Mode=" + nextMode + "): " + JSON.stringify(items);
 
       const aiOut = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
@@ -155,9 +165,9 @@ export async function onRequest(context) {
 
     const blocked = items.filter((i) => i.bucket === "BLOCKED");
     const urgentFam = items.filter((i) => i.is_family === 1 || i.urgency_pct >= 80);
-    let fallbackReply = "I checked your " + nextMode + " records. You have " + blocked.length + " blocked numbers and " + urgentFam.length + " high-urgency items.";
+    let fallbackReply = "Boss, I checked your " + nextMode + " records. You have " + blocked.length + " blocked numbers and " + urgentFam.length + " high-urgency items.";
     if (urgentFam.length > 0) {
-      fallbackReply = "Priority alert: " + urgentFam[0].title + " at " + urgentFam[0].urgency_pct + " percent urgency.";
+      fallbackReply = "Boss, priority alert: " + urgentFam[0].title + " at " + urgentFam[0].urgency_pct + " percent urgency.";
     }
     return json({ action, mode: nextMode, sleepShield, voice: fallbackReply });
   }
@@ -238,16 +248,18 @@ export async function onRequest(context) {
 
     let voice = "Excuse me... who are you? Why are you using this user account? Speak or enter your code to reopen.";
     if (unlocked) {
+      const hr = new Date(Date.now() + 5.5 * 3600000).getUTCHours();
+      const greet = hr < 12 ? "Good morning boss." : hr < 17 ? "Good afternoon boss." : "Good evening boss.";
       const urgent = filtered.find((i) => i.urgency_pct >= 85 || i.is_family === 1);
       if (sleepShield && filtered.length === 0) {
-        voice = "Sleep shield is active. Everything is quiet and no alerts crossed 85 percent urgency.";
+        voice = "Sleep shield is active, boss. Everything is quiet and no alerts crossed 85 percent urgency.";
       } else if (urgent) {
-        voice = "Priority attention needed: " + urgent.title + " at " + urgent.urgency_pct + " percent urgency. " + urgent.detail;
+        voice = "Boss, priority attention needed: " + urgent.title + " at " + urgent.urgency_pct + " percent urgency. " + urgent.detail;
       } else {
         const v = filtered.filter((i) => i.bucket === "VERIFIED").length;
         const c = filtered.filter((i) => i.bucket === "CHANCE").length;
         const b = filtered.filter((i) => i.bucket === "BLOCKED").length;
-        voice = "Ready. You have " + v + " verified leads, " + c + " partial inquiries, and " + b + " spam numbers blocked. Ask me anything or say lock the chat anytime.";
+        voice = greet + " You have " + v + " verified " + (v === 1 ? "lead" : "leads") + ", " + c + " partial " + (c === 1 ? "inquiry" : "inquiries") + ", and " + b + " spam " + (b === 1 ? "number" : "numbers") + " blocked.";
       }
     }
 
@@ -264,12 +276,12 @@ export async function onRequest(context) {
     if (body.override) {
       return json({
         tag: "NON-VERIFIED // DEMO ONLY",
-        msg: "Stamped as NON-VERIFIED DEMO DATA. Remember: fake claims lower your trust value."
+        msg: "Boss, stamped as non-verified demo data. Fake claims lower trust value."
       });
     }
     return json({
       tag: "BLOCKED BY REPUTATION GUARD",
-      msg: "Sorry, I cannot generate fake product data. It destroys people's trust in you."
+      msg: "Sorry boss, I cannot generate fake product data. It destroys people's trust in you."
     });
   }
 
