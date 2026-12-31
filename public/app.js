@@ -26,6 +26,27 @@ function apiPath(route) {
   return ["", "api", route].join("/");
 }
 
+function syncNativeWatchlist() {
+  try {
+    if (window.AndroidBridge && window.AndroidBridge.setVipList) {
+      window.AndroidBridge.setVipList(vipWatchList.join(","));
+    }
+  } catch (e) {}
+}
+
+window.onNativeSpeechResult = function (spokenText) {
+  isRecording = false;
+  setStatus("● Ready", false);
+  if (spokenText && spokenText.trim()) {
+    handleVoiceCommand(spokenText.trim());
+  }
+};
+
+window.onNativeSpeechError = function () {
+  isRecording = false;
+  setStatus("● Ready", false);
+};
+
 function updateHeaderBadges() {
   const pill = document.getElementById("modePill");
   if (pill) {
@@ -207,8 +228,8 @@ function triggerMultilingualLock(raw) {
 
 function normalizeContactKey(name) {
   const n = name.toLowerCase().trim();
-  if (/^(amma|umma|a ma|ama|mom|mother)$/.test(n)) return "amma";
-  if (/^(achan|acha|dad|father|papa)$/.test(n)) return "achan";
+  if (/^(amma|umma|a ma|ama|mom|mother)\$/.test(n)) return "amma";
+  if (/^(achan|acha|dad|father|papa)\$/.test(n)) return "achan";
   return n;
 }
 
@@ -305,14 +326,14 @@ function tryVoiceCall(raw) {
 
 function hasWakeWord(raw) {
   if (!aideName || aideName === "Aide") return /\b(hey|hi|ok|okay|hello)\b/i.test(raw);
-  const prefix = aideName.slice(0, 3).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const prefix = aideName.slice(0, 3).replace(/[.*+?^\${}()|[\]\\]/g, "\\\$&");
   const rx = new RegExp("(?:hey|hi|ok|okay|hello|ഹേ|ഹായ്|हे)\\s+" + prefix + "|\\b" + prefix + "[a-zA-Z\\u0D00-\\u0D7F\\u0900-\\u097F]*\\b", "i");
   return rx.test(raw);
 }
 
 function stripWakePrefix(raw) {
   if (!aideName || aideName === "Aide") return raw;
-  const prefix = aideName.slice(0, 3).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const prefix = aideName.slice(0, 3).replace(/[.*+?^\${}()|[\]\\]/g, "\\\$&");
   const rx = new RegExp("^(?:hey|hi|ok|okay|hello|ഹേ|ഹായ്|हे)?\\s*" + prefix + "[a-zA-Z\\u0D00-\\u0D7F\\u0900-\\u097F]*[,\\s]*", "i");
   const cleaned = raw.replace(rx, "").trim();
   return cleaned || ("Yes boss, " + aideName + " is listening.");
@@ -337,7 +358,7 @@ async function handleVoiceCommand(spoken) {
   const lower = text.toLowerCase();
   const box = document.getElementById("voiceBox");
 
-  if (wakePresent && /\b(active|activate|mic on|turn on|wake up|start|ആക്ടിവേറ്റ്|ഓൺ|चालू)\b/.test(lower)) {
+  if (wakePresent && /\b(active|activate|mic on|turn on|wake up|start|ആക്ടിവേറ്റ്|ഓൺ|चालू)\b/.test(lower) && !/sleep/.test(lower)) {
     voiceEnabled = true;
     updateHeaderBadges();
     const msg = "Listening active now, boss. How can I help you?";
@@ -374,6 +395,7 @@ async function handleVoiceCommand(spoken) {
     notifyUrgentLive = false;
     vipWatchList = [];
     localStorage.removeItem("gnvox_vip_watch");
+    syncNativeWatchlist();
     const msg = "Custom voice alerts turned off, boss. I will still alert you for true emergencies.";
     voiceText = msg;
     if (box) box.textContent = msg;
@@ -388,10 +410,11 @@ async function handleVoiceCommand(spoken) {
       vipWatchList.push(person);
       localStorage.setItem("gnvox_vip_watch", JSON.stringify(vipWatchList));
     }
+    syncNativeWatchlist();
     const maxId = allItems.reduce((mx, it) => Math.max(mx, Number(it.id) || 0), lastAnnouncedId);
     lastAnnouncedId = maxId;
     localStorage.setItem("gnvox_last_urgent_id", String(lastAnnouncedId));
-    const msg = "VIP alert set for " + person + ", boss. I will notify you out loud when " + person + " messages or calls.";
+    const msg = "VIP alert set for " + person + ", boss. I will notify you out loud even when your screen is off if " + person + " messages or calls.";
     voiceText = msg;
     if (box) box.textContent = msg;
     speakAuto(true);
@@ -431,11 +454,19 @@ async function handleVoiceCommand(spoken) {
       sealChatNow(d.voice);
       return;
     }
-    if (d.action === "SLEEP_ON" && /notify|alert|urgent|call|msg|message/.test(lower)) {
-      notifyUrgentLive = true;
-      const maxId = allItems.reduce((mx, it) => Math.max(mx, Number(it.id) || 0), lastAnnouncedId);
-      lastAnnouncedId = maxId;
-      localStorage.setItem("gnvox_last_urgent_id", String(lastAnnouncedId));
+    if (d.action === "SLEEP_ON") {
+      const sb = document.getElementById("sleepBtn");
+      if (sb) sb.textContent = "Sleep On";
+      if (/notify|alert|urgent|call|msg|message/.test(lower)) {
+        notifyUrgentLive = true;
+        const maxId = allItems.reduce((mx, it) => Math.max(mx, Number(it.id) || 0), lastAnnouncedId);
+        lastAnnouncedId = maxId;
+        localStorage.setItem("gnvox_last_urgent_id", String(lastAnnouncedId));
+      }
+    }
+    if (d.action === "SLEEP_OFF") {
+      const sb = document.getElementById("sleepBtn");
+      if (sb) sb.textContent = "Sleep Off";
     }
     if (d.action === "ASK_NEW_NAME") {
       awaitingNewName = true;
@@ -482,6 +513,17 @@ function sendTypedCmd() {
 async function manualMicWake() {
   entered = true;
   stopAllSpeech();
+
+  if (window.AndroidBridge && window.AndroidBridge.startNativeSpeech) {
+    isRecording = true;
+    setStatus("● Listening (Speak now)...", true);
+    try {
+      window.AndroidBridge.startNativeSpeech();
+      return;
+    } catch (e) {
+      isRecording = false;
+    }
+  }
 
   if (isRecording && mediaRec) {
     mediaRec.stop();
@@ -542,6 +584,7 @@ async function manualMicWake() {
 function enterApp() {
   entered = true;
   voiceEnabled = true;
+  syncNativeWatchlist();
   if (unlocked) awaitingUpdateReply = true;
   try { activeAudio.play().catch(function () {}); } catch (e) {}
   const ov = document.getElementById("entryOverlay");
@@ -768,81 +811,4 @@ async function testBurst(level) {
     activeTab = "CHANCE";
   } else {
     for (let i = 0; i < 3; i++) {
-      await fetch(apiPath("webhook/notify"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ client: "live", app: "WhatsApp", sender: "Amma (Family VIP)", text: "Call me urgent" })
-      });
-    }
-    activeTab = "VERIFIED";
-  }
-  refresh(true);
-}
-
-function copyText() {
-  navigator.clipboard.writeText(voiceText);
-  setStatus("● Copied", false);
-}
-
-function shareWhatsApp() {
-  const waHost = ["wa", "me"].join(".");
-  const waUrl = ["https:/", waHost].join("/") + "?text=" + encodeURIComponent(voiceText);
-  window.open(waUrl, "_blank");
-}
-
-async function toggleSleep() {
-  await fetch(apiPath("sleep"), { method: "POST" });
-  refresh(true);
-}
-
-async function runGuard(override) {
-  const res = await fetch(apiPath("guard"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ override: override })
-  });
-  const d = await res.json();
-  voiceText = d.msg;
-  document.getElementById("voiceBox").textContent = d.msg;
-  speakAuto(true);
-}
-
-function openPin() {
-  pin = "";
-  drawPin();
-  document.getElementById("pinModal").classList.remove("hidden");
-}
-
-function closePin() {
-  document.getElementById("pinModal").classList.add("hidden");
-}
-
-function drawPin() {
-  document.getElementById("pinScreen").textContent = pin.padEnd(4, "-");
-}
-
-async function tapKey(k) {
-  if (k === "C") {
-    pin = "";
-    return drawPin();
-  }
-  if (pin.length < 4) pin += k;
-  drawPin();
-  if (pin.length === 4) {
-    await verifyCode(pin);
-  }
-}
-
-["1", "2", "3", "4", "5", "6", "7", "8", "9", "C", "0"].forEach(function (k) {
-  const b = document.createElement("button");
-  b.textContent = k;
-  b.className = "py-2.5 rounded-xl bg-[#212121] hover:bg-[#2A2A2A] text-white";
-  b.onclick = function () { tapKey(k); };
-  document.getElementById("pad").appendChild(b);
-});
-
-setInterval(function () {
-  if (entered && !isRecording && !isSpeaking) refresh(false);
-}, 4000);
-
-refresh(false);
+      await
