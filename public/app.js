@@ -1,11 +1,43 @@
 let unlocked = false;
 let topic = "leads";
 let voiceText = "";
+let lastSpoken = "";
 let pin = "";
 
 function apiPath(route) {
   return ["", "api", route].join("/");
 }
+
+function pickWarmVoice() {
+  if (!("speechSynthesis" in window)) return null;
+  const voices = window.speechSynthesis.getVoices();
+  return voices.find(function (v) {
+    return /Google UK English Male|Google US English|en-IN|Natural|Neural/i.test(v.name);
+  }) || voices.find(function (v) {
+    return v.lang && v.lang.startsWith("en");
+  }) || null;
+}
+
+function speakAuto(force) {
+  if (!("speechSynthesis" in window) || !voiceText) return;
+  if (!force && voiceText === lastSpoken) return;
+  window.speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(voiceText);
+  const chosen = pickWarmVoice();
+  if (chosen) u.voice = chosen;
+  u.rate = 0.94;
+  u.pitch = 1.02;
+  u.onstart = function () { lastSpoken = voiceText; };
+  window.speechSynthesis.speak(u);
+}
+
+if ("speechSynthesis" in window) {
+  window.speechSynthesis.onvoiceschanged = function () { pickWarmVoice(); };
+}
+
+document.addEventListener("pointerdown", function () {
+  speakAuto(false);
+}, { once: true });
 
 async function refresh() {
   const query = apiPath("state") + "?unlocked=" + (unlocked ? "1" : "0") + "&topic=" + encodeURIComponent(topic);
@@ -14,6 +46,7 @@ async function refresh() {
   voiceText = d.voice;
   document.getElementById("voiceBox").textContent = d.voice;
   document.getElementById("sleepBtn").textContent = d.sleepShield ? "Sleep: ON (85%+)" : "Sleep: OFF";
+  speakAuto(false);
 
   const m = document.getElementById("memCard");
   if (unlocked && d.memory) {
@@ -91,14 +124,6 @@ async function refresh() {
     card.appendChild(btnRow);
     list.appendChild(card);
   });
-}
-
-function speak() {
-  if (!("speechSynthesis" in window)) return;
-  window.speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(voiceText);
-  u.rate = 0.96;
-  window.speechSynthesis.speak(u);
 }
 
 function copyText() {
@@ -186,7 +211,7 @@ async function tapKey(k) {
     } else {
       document.getElementById("pinMsg").textContent = d.voice;
       voiceText = d.voice;
-      speak();
+      speakAuto(true);
       pin = "";
       drawPin();
     }
