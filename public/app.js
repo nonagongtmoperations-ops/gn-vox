@@ -1,5 +1,8 @@
 let unlocked = localStorage.getItem("gnvox_locked") !== "1";
 let entered = false;
+let handsFree = true;
+let aideName = localStorage.getItem("gnvox_aide_name") || "Aide";
+let myPinCode = "";
 let mode = new URLSearchParams(window.location.search).get("client") || "live";
 let activeTab = unlocked ? "VERIFIED" : "BLOCKED";
 let allItems = [];
@@ -16,11 +19,17 @@ function apiPath(route) {
   return ["", "api", route].join("/");
 }
 
-function updateLockBadge() {
+function updateHeaderBadges() {
+  const pill = document.getElementById("modePill");
+  if (pill) {
+    const label = mode.charAt(0).toUpperCase() + mode.slice(1);
+    pill.textContent = aideName && aideName !== "Aide" ? (aideName + " • " + label) : label;
+  }
+
   const b = document.getElementById("lockBtn");
   if (!b) return;
   if (unlocked) {
-    b.textContent = "Open";
+    b.textContent = myPinCode ? ("Open (" + myPinCode + ")") : "Open";
     b.className = "px-2.5 py-1 rounded-full text-xs text-emerald-400 bg-emerald-950/50 border border-emerald-800/50";
   } else {
     b.textContent = "Sealed";
@@ -30,9 +39,10 @@ function updateLockBadge() {
 
 function sealChatNow(customMsg) {
   unlocked = false;
+  handsFree = false;
   localStorage.setItem("gnvox_locked", "1");
   activeTab = "BLOCKED";
-  updateLockBadge();
+  updateHeaderBadges();
   const msg = customMsg || "Understood boss. Private records are now sealed.";
   voiceText = msg;
   const box = document.getElementById("voiceBox");
@@ -60,16 +70,31 @@ function setStatus(txt, active) {
   }
 }
 
+function afterSpeechEnds() {
+  setStatus("● Ready", false);
+  if (entered && handsFree && unlocked && !isRecording) {
+    setTimeout(function () {
+      if (handsFree && unlocked && !isRecording) {
+        manualMicWake(true);
+      }
+    }, 450);
+  }
+}
+
 function fallbackSpeak(text, reason) {
   if (reason) {
     const box = document.getElementById("voiceBox");
     if (box) box.textContent = "[" + reason + "] " + text;
   }
-  setStatus("● Ready", false);
-  if (!("speechSynthesis" in window) || !text) return;
+  if (!("speechSynthesis" in window) || !text) {
+    afterSpeechEnds();
+    return;
+  }
   window.speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
   u.rate = 1.12;
+  u.onend = afterSpeechEnds;
+  u.onerror = afterSpeechEnds;
   window.speechSynthesis.speak(u);
 }
 
@@ -77,8 +102,8 @@ function playBlobUrl(audioUrl) {
   activeAudio.pause();
   activeAudio.src = audioUrl;
   setStatus("● Speaking", false);
-  activeAudio.onended = function () { setStatus("● Ready", false); };
-  activeAudio.onerror = function () { setStatus("● Ready", false); };
+  activeAudio.onended = afterSpeechEnds;
+  activeAudio.onerror = afterSpeechEnds;
   activeAudio.play().catch(function () {
     lastSpoken = "";
     fallbackSpeak(voiceText, "");
@@ -126,7 +151,7 @@ function extractPinFromSpeech(raw) {
   Object.keys(mlMap).forEach(function (k) {
     s = s.split(k).join(" " + mlMap[k] + " ");
   });
-  s = s.replace(/\b(twenty\s*five)\b/g, "25").replace(/\b(eighty)\b/g, "80").replace(/\b(hundred|thousand)\b/g, " ");
+  s = s.replace(/\b(hundred|thousand)\b/g, " ");
   const wordMap = {
     zero: "0", oh: "0", o: "0",
     one: "1", won: "1",
@@ -149,7 +174,8 @@ function extractPinFromSpeech(raw) {
 
 function isLockCommand(raw) {
   const lower = raw.toLowerCase();
-  return /\block\b|\bseal\b|ലോക്ക്|ചാറ്റ് ലോക്ക്|लॉक/.test(lower);
+  if (/set|change|new|code|pin|name/.test(lower)) return false;
+  return /\b(lock|locked|log|look|lok|seal|sealed)\b|ലോക്ക്|ചാറ്റ് ലോക്ക്|लॉक/.test(lower);
 }
 
 function triggerMultilingualLock(raw) {
@@ -162,15 +188,33 @@ function triggerMultilingualLock(raw) {
   sealChatNow(lockMsg);
 }
 
+function stripWakePrefix(raw) {
+  if (!aideName || aideName === "Aide") return raw;
+  const rx = new RegExp("^(?:hey|hi|ok|okay|hello)?\\s*" + aideName + "[,\\s]*", "i");
+  const cleaned = raw.replace(rx, "").trim();
+  return cleaned || ("Yes boss, " + aideName + " is listening.");
+}
+
 async function handleVoiceCommand(spoken) {
   entered = true;
-  const text = spoken.trim();
-  if (!text) {
-    setStatus("● No speech detected", false);
+  const rawText = spoken.trim();
+  if (!rawText) {
+    setStatus("● Alexa Standby (Tap Mic)", false);
     return;
   }
+
   const box = document.getElementById("voiceBox");
-  if (box) box.textContent = "“" + text + "”";
+  if (box) box.textContent = "“" + rawText + "”";
+
+  const text = stripWakePrefix(rawText);
+  const lower = text.toLowerCase();
+
+  if (/\b(stop|pause|quiet|standby|മതി|നിർത്തൂ|बंद करो)\b/.test(lower) && text.split(" ").length <= 3) {
+    handsFree = false;
+    setStatus("● Mic Paused", false);
+    if (box) box.textContent = "Hands-free listening paused, boss. Tap the mic anytime to resume.";
+    return;
+  }
 
   if (unlocked && isLockCommand(text)) {
     triggerMultilingualLock(text);
@@ -195,8 +239,20 @@ async function handleVoiceCommand(spoken) {
       sealChatNow(d.voice);
       return;
     }
+    if (d.action === "SET_NAME" && d.aideName) {
+      aideName = d.aideName;
+      localStorage.setItem("gnvox_aide_name", aideName);
+      updateHeaderBadges();
+    }
+    if (d.action === "SET_PIN" && d.pinCode) {
+      myPinCode = d.pinCode;
+      updateHeaderBadges();
+    }
     if (d.mode && d.mode !== mode) {
       mode = d.mode;
+    }
+    if (d.action === "SHOW_TAB" && d.tab) {
+      activeTab = d.tab;
     }
     await refresh(false);
     if (d.voice) {
@@ -204,7 +260,7 @@ async function handleVoiceCommand(spoken) {
       if (box) box.textContent = d.voice;
       speakAuto(true);
     } else {
-      setStatus("● Ready", false);
+      afterSpeechEnds();
     }
   } catch (e) {
     if (box) box.textContent = "Boss, connection interrupted. Please try again.";
@@ -226,7 +282,7 @@ function sendTypedCmd() {
 function fallbackBrowserSpeech() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) {
-    setStatus("● Use Input Bar Below", false);
+    setStatus("● Ready", false);
     return;
   }
   const rec = new SR();
@@ -241,10 +297,13 @@ function fallbackBrowserSpeech() {
   rec.start();
 }
 
-async function manualMicWake() {
+async function manualMicWake(autoTriggered) {
   entered = true;
+  if (!autoTriggered) handsFree = true;
   try { activeAudio.pause(); } catch (e) {}
+
   if (isRecording && mediaRec) {
+    if (!autoTriggered) handsFree = false;
     mediaRec.stop();
     return;
   }
@@ -265,7 +324,11 @@ async function manualMicWake() {
       isRecording = false;
       stream.getTracks().forEach(function (t) { t.stop(); });
       const hint = document.getElementById("micHint");
-      if (hint) hint.textContent = "Tap mic to speak or type in English, മലയാളം, हिन्दी";
+      if (hint) {
+        hint.textContent = handsFree
+          ? ("Say 'Hey " + aideName + "' • 'Stop' to pause")
+          : ("Tap mic or say 'Your name is Malu'");
+      }
       setStatus("● Transcribing...", false);
       const blob = new Blob(audioChunks, { type: mediaRec.mimeType || "audio/webm" });
       try {
@@ -275,22 +338,22 @@ async function manualMicWake() {
         });
         const d = await res.json();
         if (d.error || !d.text) {
-          fallbackBrowserSpeech();
+          setStatus("● Standby (Tap Mic)", false);
           return;
         }
         await handleVoiceCommand(d.text);
       } catch (err) {
-        fallbackBrowserSpeech();
+        setStatus("● Ready", false);
       }
     };
     isRecording = true;
     mediaRec.start(250);
-    setStatus("● Listening (Tap red mic to send)", true);
+    setStatus("● Listening (Speak now)", true);
     const hint = document.getElementById("micHint");
-    if (hint) hint.textContent = "Speak clearly now, then tap red mic to send";
+    if (hint) hint.textContent = "Listening... speak clearly or tap red mic to send";
     setTimeout(function () {
       if (isRecording && mediaRec) mediaRec.stop();
-    }, 5500);
+    }, 4500);
   } catch (err) {
     fallbackBrowserSpeech();
   }
@@ -298,13 +361,14 @@ async function manualMicWake() {
 
 function enterApp() {
   entered = true;
+  handsFree = true;
   try { activeAudio.play().catch(function () {}); } catch (e) {}
   const ov = document.getElementById("entryOverlay");
   if (ov) ov.classList.add("hidden");
   const lockBtn = document.getElementById("lockBtn");
   if (lockBtn) lockBtn.onclick = handleLockButton;
   const badge = document.getElementById("voiceBadge");
-  if (badge) badge.onclick = function () { speakAuto(true); };
+  if (badge) badge.onclick = function () { manualMicWake(false); };
   const box = document.getElementById("voiceBox");
   if (box) box.onclick = function () { speakAuto(true); };
   speakAuto(true);
@@ -416,13 +480,18 @@ async function verifyCode(codeStr) {
   const res = await fetch(apiPath("unlock"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ code: codeStr })
+    body: JSON.stringify({ code: codeStr, mode: mode })
   });
   const d = await res.json();
   if (d.unlocked) {
     unlocked = true;
+    handsFree = true;
+    if (d.aideName) {
+      aideName = d.aideName;
+      localStorage.setItem("gnvox_aide_name", aideName);
+    }
     localStorage.removeItem("gnvox_locked");
-    updateLockBadge();
+    updateHeaderBadges();
     closePin();
     activeTab = "VERIFIED";
     setTab("VERIFIED");
@@ -437,14 +506,18 @@ async function verifyCode(codeStr) {
 }
 
 async function refresh(forceSpeak) {
-  updateLockBadge();
-  const pill = document.getElementById("modePill");
-  if (pill) pill.textContent = mode.charAt(0).toUpperCase() + mode.slice(1);
-
   const query = apiPath("state") + "?unlocked=" + (unlocked ? "1" : "0") + "&mode=" + encodeURIComponent(mode);
   const res = await fetch(query);
   const d = await res.json();
   allItems = d.items || [];
+  if (d.aideName) {
+    aideName = d.aideName;
+    localStorage.setItem("gnvox_aide_name", aideName);
+  }
+  if (d.pinCode) {
+    myPinCode = d.pinCode;
+  }
+  updateHeaderBadges();
   if (!unlocked) activeTab = "BLOCKED";
 
   if (forceSpeak || !voiceText) {
@@ -546,5 +619,9 @@ async function tapKey(k) {
   b.onclick = function () { tapKey(k); };
   document.getElementById("pad").appendChild(b);
 });
+
+setInterval(function () {
+  if (entered && !isRecording) refresh(false);
+}, 4000);
 
 refresh(false);
