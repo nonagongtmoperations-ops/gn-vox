@@ -1,6 +1,8 @@
 let unlocked = localStorage.getItem("gnvox_locked") !== "1";
 let entered = false;
 let handsFree = true;
+let awaitingUpdateReply = false;
+let awaitingNewName = false;
 let aideName = localStorage.getItem("gnvox_aide_name") || "Aide";
 let myPinCode = "";
 let mode = new URLSearchParams(window.location.search).get("client") || "live";
@@ -40,6 +42,8 @@ function updateHeaderBadges() {
 function sealChatNow(customMsg) {
   unlocked = false;
   handsFree = false;
+  awaitingUpdateReply = false;
+  awaitingNewName = false;
   localStorage.setItem("gnvox_locked", "1");
   activeTab = "BLOCKED";
   updateHeaderBadges();
@@ -71,7 +75,7 @@ function setStatus(txt, active) {
 }
 
 function afterSpeechEnds() {
-  setStatus("● Ready", false);
+  setStatus("● Standby (" + (aideName !== "Aide" ? "Say 'Hey " + aideName + "'" : "Tap Mic") + ")", false);
   if (entered && handsFree && unlocked && !isRecording) {
     setTimeout(function () {
       if (handsFree && unlocked && !isRecording) {
@@ -143,8 +147,18 @@ async function speakAuto(force) {
 function extractPinFromSpeech(raw) {
   let s = raw.toLowerCase();
   const mlMap = {
-    "പൂജ്യം": "0", "ഒന്ന്": "1", "രണ്ട്": "2", "മൂന്ന്": "3", "നാല്": "4",
-    "അഞ്ച്": "5", "ആറ്": "6", "ഏഴ്": "7", "എട്ട്": "8", "ഒൻപത്": "9", "ഒമ്പത്": "9",
+    "പൂജ്യം": "0", "സീറോ": "0",
+    "ഒന്ന്": "1", "ഒരു": "1", "വൺ": "1",
+    "രണ്ട്": "2", "രണ്ടു": "2", "ടു": "2",
+    "മൂന്ന്": "3", "മൂന്നു": "3", "ത്രീ": "3",
+    "നാല്": "4", "നാലു": "4", "ഫോർ": "4",
+    "അഞ്ച്": "5", "അഞ്ചു": "5", "ഫൈവ്": "5",
+    "ആറ്": "6", "ആറു": "6", "ആറായിരത്തി": "6", "സിക്സ്": "6",
+    "ഏഴ്": "7", "ഏഴു": "7", "സെവൻ": "7",
+    "എട്ട്": "8", "എട്ടു": "8", "എണ്ണൂറ്റി": "8", "എയ്റ്റ്": "8",
+    "ഒൻപത്": "9", "ഒമ്പത്": "9", "ഒമ്പതു": "9", "നയൻ": "9",
+    "ഇരുപത്തി": "2", "മുപ്പത്തി": "3", "നാല്പത്തി": "4", "അൻപത്തി": "5",
+    "അറുപത്തി": "6", "എഴുപത്തി": "7", "എൺപത്തി": "8", "തൊണ്ണൂറ്റി": "9",
     "शून्य": "0", "एक": "1", "दो": "2", "तीन": "3", "चार": "4",
     "पांच": "5", "पाँच": "5", "छह": "6", "सात": "7", "आठ": "8", "नौ": "9"
   };
@@ -188,21 +202,93 @@ function triggerMultilingualLock(raw) {
   sealChatNow(lockMsg);
 }
 
+function tryVoiceCall(raw) {
+  const lower = raw.toLowerCase();
+  if (!/\b(call|dial|ring|വിളിക്കൂ|കോൾ|कॉल)\b/.test(lower)) return false;
+
+  const digits = raw.replace(/\D+/g, "");
+  if (digits.length >= 10) {
+    const num = digits.slice(-10);
+    const msg = "Calling " + num + " now, boss.";
+    voiceText = msg;
+    const box = document.getElementById("voiceBox");
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(function () { window.location.href = "tel:+91" + num; }, 900);
+    return true;
+  }
+
+  const shown = allItems.filter(function (i) { return i.bucket === activeTab; });
+  const target = shown[0] || allItems[0];
+  if (target) {
+    const foundPhone = (target.title + " " + target.detail).replace(/\s+/g, "").match(/(\+91)?([6-9]\d{9})/);
+    if (foundPhone) {
+      const msg = "Dialing " + target.title + " at " + foundPhone[2] + ", boss.";
+      voiceText = msg;
+      const box = document.getElementById("voiceBox");
+      if (box) box.textContent = msg;
+      speakAuto(true);
+      setTimeout(function () { window.location.href = "tel:+91" + foundPhone[2]; }, 900);
+      return true;
+    }
+    const msg = "Boss, " + target.title + " has no phone number in the notification text. Please say the 10-digit number to call.";
+    voiceText = msg;
+    const box = document.getElementById("voiceBox");
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    return true;
+  }
+  return false;
+}
+
+function hasWakeWord(raw) {
+  if (!aideName || aideName === "Aide") return true;
+  const escaped = aideName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const rx = new RegExp("(?:hey|hi|ok|okay|hello|ഹേ|ഹായ്|हे)?\\s*" + escaped, "i");
+  return rx.test(raw);
+}
+
 function stripWakePrefix(raw) {
   if (!aideName || aideName === "Aide") return raw;
-  const rx = new RegExp("^(?:hey|hi|ok|okay|hello)?\\s*" + aideName + "[,\\s]*", "i");
+  const escaped = aideName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const rx = new RegExp("^(?:hey|hi|ok|okay|hello|ഹേ|ഹായ്|हे)?\\s*" + escaped + "[,\\s]*", "i");
   const cleaned = raw.replace(rx, "").trim();
   return cleaned || ("Yes boss, " + aideName + " is listening.");
 }
 
-async function handleVoiceCommand(spoken) {
+async function handleVoiceCommand(spoken, fromAutoLoop) {
   entered = true;
   const rawText = spoken.trim();
   if (!rawText) {
-    setStatus("● Alexa Standby (Tap Mic)", false);
+    afterSpeechEnds();
     return;
   }
 
+  const detectedPin = extractPinFromSpeech(rawText);
+  if (detectedPin && !unlocked) {
+    await verifyCode(detectedPin);
+    return;
+  }
+
+  if (awaitingNewName && unlocked) {
+    awaitingNewName = false;
+    const stripped = stripWakePrefix(rawText);
+    const cleanNew = stripped.replace(/^(?:your\s+name\s+is|call\s+you|it\s+is|make\s+it|new\s+name\s+is)\s+/i, "").replace(/[^a-zA-Z\u0D00-\u0D7F\u0900-\u097F]/g, "").trim();
+    if (cleanNew.length >= 2) {
+      return handleVoiceCommand("Change your name to " + cleanNew, false);
+    }
+  }
+
+  const isUpdateAnswer = awaitingUpdateReply && /\b(yes|yeah|yep|sure|ok|okay|show|want|today|update|all|അതെ|കാണിക്കൂ|हां|दिखाओ)\b/i.test(rawText);
+  const isNamingCmd = /(?:your\s+name\s+is|call\s+you|name\s+you|change\s+(?:your\s+)?name|rename\s+you|new\s+name|പേര്|नाम\s*बदल)/i.test(rawText);
+  const isLockCmd = unlocked && isLockCommand(rawText);
+
+  if (fromAutoLoop && unlocked && aideName !== "Aide" && !hasWakeWord(rawText) && !isUpdateAnswer && !isNamingCmd && !isLockCmd) {
+    afterSpeechEnds();
+    return;
+  }
+
+  awaitingUpdateReply = false;
   const box = document.getElementById("voiceBox");
   if (box) box.textContent = "“" + rawText + "”";
 
@@ -216,14 +302,12 @@ async function handleVoiceCommand(spoken) {
     return;
   }
 
-  if (unlocked && isLockCommand(text)) {
+  if (isLockCmd) {
     triggerMultilingualLock(text);
     return;
   }
 
-  const detectedPin = extractPinFromSpeech(text);
-  if (detectedPin && !unlocked) {
-    await verifyCode(detectedPin);
+  if (unlocked && tryVoiceCall(text)) {
     return;
   }
 
@@ -238,6 +322,9 @@ async function handleVoiceCommand(spoken) {
     if (d.action === "LOCK_CHAT") {
       sealChatNow(d.voice);
       return;
+    }
+    if (d.action === "ASK_NEW_NAME") {
+      awaitingNewName = true;
     }
     if (d.action === "SET_NAME" && d.aideName) {
       aideName = d.aideName;
@@ -276,13 +363,13 @@ function sendTypedCmd() {
   const val = inp.value.trim();
   if (!val) return;
   inp.value = "";
-  handleVoiceCommand(val);
+  handleVoiceCommand(val, false);
 }
 
-function fallbackBrowserSpeech() {
+function fallbackBrowserSpeech(fromAutoLoop) {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) {
-    setStatus("● Ready", false);
+    afterSpeechEnds();
     return;
   }
   const rec = new SR();
@@ -291,9 +378,9 @@ function fallbackBrowserSpeech() {
   rec.onstart = function () { setStatus("● Listening...", true); };
   rec.onresult = function (e) {
     const t = e.results[0][0].transcript;
-    handleVoiceCommand(t);
+    handleVoiceCommand(t, fromAutoLoop);
   };
-  rec.onerror = function () { setStatus("● Ready", false); };
+  rec.onerror = function () { afterSpeechEnds(); };
   rec.start();
 }
 
@@ -308,7 +395,7 @@ async function manualMicWake(autoTriggered) {
     return;
   }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    fallbackBrowserSpeech();
+    fallbackBrowserSpeech(Boolean(autoTriggered));
     return;
   }
   try {
@@ -326,10 +413,10 @@ async function manualMicWake(autoTriggered) {
       const hint = document.getElementById("micHint");
       if (hint) {
         hint.textContent = handsFree
-          ? ("Say 'Hey " + aideName + "' • 'Stop' to pause")
-          : ("Tap mic or say 'Your name is Malu'");
+          ? (aideName !== "Aide" ? ("Say 'Hey " + aideName + "' • 'Stop' to pause") : "Say 'Your name is Malu' or tap mic")
+          : "Tap mic to speak or type below";
       }
-      setStatus("● Transcribing...", false);
+      setStatus("● Listening...", false);
       const blob = new Blob(audioChunks, { type: mediaRec.mimeType || "audio/webm" });
       try {
         const res = await fetch(apiPath("transcribe"), {
@@ -338,30 +425,35 @@ async function manualMicWake(autoTriggered) {
         });
         const d = await res.json();
         if (d.error || !d.text) {
-          setStatus("● Standby (Tap Mic)", false);
+          afterSpeechEnds();
           return;
         }
-        await handleVoiceCommand(d.text);
+        await handleVoiceCommand(d.text, Boolean(autoTriggered));
       } catch (err) {
-        setStatus("● Ready", false);
+        afterSpeechEnds();
       }
     };
     isRecording = true;
     mediaRec.start(250);
-    setStatus("● Listening (Speak now)", true);
+    setStatus(autoTriggered ? ("● Waiting for 'Hey " + aideName + "'") : "● Listening (Speak now)", true);
     const hint = document.getElementById("micHint");
-    if (hint) hint.textContent = "Listening... speak clearly or tap red mic to send";
+    if (hint) {
+      hint.textContent = autoTriggered
+        ? ("Say 'Hey " + aideName + "...' or tap mic to speak directly")
+        : "Listening... speak clearly now";
+    }
     setTimeout(function () {
       if (isRecording && mediaRec) mediaRec.stop();
     }, 4500);
   } catch (err) {
-    fallbackBrowserSpeech();
+    fallbackBrowserSpeech(Boolean(autoTriggered));
   }
 }
 
 function enterApp() {
   entered = true;
   handsFree = true;
+  if (unlocked) awaitingUpdateReply = true;
   try { activeAudio.play().catch(function () {}); } catch (e) {}
   const ov = document.getElementById("entryOverlay");
   if (ov) ov.classList.add("hidden");
@@ -486,6 +578,7 @@ async function verifyCode(codeStr) {
   if (d.unlocked) {
     unlocked = true;
     handsFree = true;
+    awaitingUpdateReply = true;
     if (d.aideName) {
       aideName = d.aideName;
       localStorage.setItem("gnvox_aide_name", aideName);
@@ -533,6 +626,22 @@ function setMode(m) {
   mode = m;
   toggleMenu();
   refresh(true);
+}
+
+async function clearLiveData() {
+  toggleMenu();
+  const res = await fetch(apiPath("clear"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: mode })
+  });
+  const d = await res.json();
+  await refresh(false);
+  if (d.voice) {
+    voiceText = d.voice;
+    document.getElementById("voiceBox").textContent = d.voice;
+    speakAuto(true);
+  }
 }
 
 async function testBurst(level) {
