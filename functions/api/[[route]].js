@@ -8,6 +8,39 @@ export async function onRequest(context) {
       headers: { "Content-Type": "application/json" }
     });
 
+  if (path === "/api/tts" && request.method === "POST") {
+    const body = await request.json();
+    const text = String(body.text || "").trim();
+    if (!text || !env.ELEVENLABS_API_KEY) {
+      return json({ fallback: true }, 400);
+    }
+    const voiceId = "JBFqnCBsd6RMkjVDRZzb";
+    const apiHost = ["api", "elevenlabs", "io"].join(".");
+    const ttsUrl = ["https:/", apiHost, "v1", "text-to-speech", voiceId].join("/");
+
+    const elRes = await fetch(ttsUrl, {
+      method: "POST",
+      headers: {
+        "xi-api-key": env.ELEVENLABS_API_KEY,
+        "Content-Type": "application/json",
+        "Accept": "audio/mpeg"
+      },
+      body: JSON.stringify({
+        text: text,
+        model_id: "eleven_flash_v2_5",
+        voice_settings: { stability: 0.55, similarity_boost: 0.78 }
+      })
+    });
+
+    if (!elRes.ok) {
+      return json({ fallback: true }, 502);
+    }
+    return new Response(elRes.body, {
+      status: 200,
+      headers: { "Content-Type": "audio/mpeg", "Cache-Control": "no-store" }
+    });
+  }
+
   if (path === "/api/unlock" && request.method === "POST") {
     const body = await request.json();
     const row = await env.DB.prepare("SELECT habit_code FROM vault_state WHERE id = 1").first();
