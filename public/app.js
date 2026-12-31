@@ -303,14 +303,14 @@ function tryVoiceCall(raw) {
 
 function hasWakeWord(raw) {
   if (!aideName || aideName === "Aide") return true;
-  const prefix = aideName.slice(0, 3).replace(/[.*+?^\${}()|[\]\\]/g, "\\\$&");
+  const prefix = aideName.slice(0, 3).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const rx = new RegExp("(?:hey|hi|ok|okay|hello|ഹേ|ഹായ്|हे)\\s+" + prefix + "|\\b" + prefix + "[a-zA-Z\\u0D00-\\u0D7F\\u0900-\\u097F]*\\b", "i");
   return rx.test(raw);
 }
 
 function stripWakePrefix(raw) {
   if (!aideName || aideName === "Aide") return raw;
-  const prefix = aideName.slice(0, 3).replace(/[.*+?^\${}()|[\]\\]/g, "\\\$&");
+  const prefix = aideName.slice(0, 3).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const rx = new RegExp("^(?:hey|hi|ok|okay|hello|ഹേ|ഹായ്|हे)?\\s*" + prefix + "[a-zA-Z\\u0D00-\\u0D7F\\u0900-\\u097F]*[,\\s]*", "i");
   const cleaned = raw.replace(rx, "").trim();
   return cleaned || ("Yes boss, " + aideName + " is active and listening.");
@@ -800,3 +800,133 @@ async function refresh(forceSpeak) {
       const prefix = newMatch.urgency_pct >= 95 ? "Boss, emergency alert! " : "Boss, alert! ";
       const alertMsg = prefix + newMatch.title + " at " + when + " saying: " + newMatch.detail + ".";
       voiceText = alertMsg;
+      const box = document.getElementById("voiceBox");
+      if (box) box.textContent = alertMsg;
+      activeTab = newMatch.bucket;
+      setTab(newMatch.bucket);
+      speakAuto(true);
+      return;
+    }
+  }
+
+  if (forceSpeak || !voiceText) {
+    voiceText = d.voice;
+    document.getElementById("voiceBox").textContent = d.voice;
+  }
+  document.getElementById("sleepBtn").textContent = d.sleepShield ? "Sleep On" : "Sleep Off";
+  if (forceSpeak) speakAuto(true);
+  setTab(activeTab);
+}
+
+function setMode(m) {
+  mode = m;
+  toggleMenu();
+  refresh(true);
+}
+
+async function clearLiveData() {
+  toggleMenu();
+  const res = await fetch(apiPath("clear"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: mode })
+  });
+  const d = await res.json();
+  await refresh(false);
+  if (d.voice) {
+    voiceText = d.voice;
+    document.getElementById("voiceBox").textContent = d.voice;
+    speakAuto(true);
+  }
+}
+
+async function testBurst(level) {
+  mode = "live";
+  toggleMenu();
+  if (level === "50") {
+    await fetch(apiPath("webhook/notify"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ client: "live", app: "WhatsApp", sender: "Ramesh Kumar", text: "Are you free? Call me" })
+    });
+    activeTab = "CHANCE";
+  } else {
+    for (let i = 0; i < 3; i++) {
+      await fetch(apiPath("webhook/notify"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ client: "live", app: "WhatsApp", sender: "Amma (Family VIP)", text: "Call me urgent" })
+      });
+    }
+    activeTab = "VERIFIED";
+  }
+  refresh(true);
+}
+
+function copyText() {
+  navigator.clipboard.writeText(voiceText);
+  setStatus("● Copied", false);
+}
+
+function shareWhatsApp() {
+  const waHost = ["wa", "me"].join(".");
+  const waUrl = ["https:/", waHost].join("/") + "?text=" + encodeURIComponent(voiceText);
+  window.open(waUrl, "_blank");
+}
+
+async function toggleSleep() {
+  await fetch(apiPath("sleep"), { method: "POST" });
+  refresh(true);
+}
+
+async function runGuard(override) {
+  const res = await fetch(apiPath("guard"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ override: override })
+  });
+  const d = await res.json();
+  voiceText = d.msg;
+  document.getElementById("voiceBox").textContent = d.msg;
+  speakAuto(true);
+}
+
+function openPin() {
+  pin = "";
+  drawPin();
+  document.getElementById("pinModal").classList.remove("hidden");
+}
+
+function closePin() {
+  document.getElementById("pinModal").classList.add("hidden");
+}
+
+function drawPin() {
+  document.getElementById("pinScreen").textContent = pin.padEnd(4, "-");
+}
+
+async function tapKey(k) {
+  if (k === "C") {
+    pin = "";
+    return drawPin();
+  }
+  if (pin.length < 4) pin += k;
+  drawPin();
+  if (pin.length === 4) {
+    await verifyCode(pin);
+  }
+}
+
+["1", "2", "3", "4", "5", "6", "7", "8", "9", "C", "0"].forEach(function (k) {
+  const b = document.createElement("button");
+  b.textContent = k;
+  b.className = "py-2.5 rounded-xl bg-[#212121] hover:bg-[#2A2A2A] text-white";
+  b.onclick = function () { tapKey(k); };
+  document.getElementById("pad").appendChild(b);
+});
+
+setInterval(function () {
+  if (entered && !isRecording && !isSpeaking) refresh(false);
+}, 4000);
+
+refresh(false);
