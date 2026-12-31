@@ -14,7 +14,7 @@ export async function onRequest(context) {
     if (!row || String(body.code || "").trim() !== String(row.habit_code)) {
       return json({
         unlocked: false,
-        voice: "How are you? Why are you using this user account? Lock 2 failed, vault remains sealed."
+        voice: "Who are you? Why are you using this user account? Lock 2 failed, vault remains sealed."
       }, 403);
     }
     return json({ unlocked: true });
@@ -39,7 +39,7 @@ export async function onRequest(context) {
 
     let voice = "Hey boss, good morning. Sorry for disturbing, I know you are in busy work. ";
     if (!unlocked) {
-      voice = "How are you? Why are you using this user account? Complete Lock 2 to access private records.";
+      voice = "Who are you? Why are you using this user account? Complete Lock 2 to access private records.";
     } else if (sleepShield && filtered.length === 0) {
       voice = "Sleep shield is on, boss. Zero urgent alerts above 85 percent. Rest peacefully.";
     } else if (sleepShield && filtered.length > 0) {
@@ -105,6 +105,7 @@ export async function onRequest(context) {
 
   return json({ error: "Not found" }, 404);
 }
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
