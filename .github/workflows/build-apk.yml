@@ -52,8 +52,8 @@ jobs:
                   applicationId "com.gnvox.app"
                   minSdk 24
                   targetSdk 34
-                  versionCode 5
-                  versionName "1.4"
+                  versionCode 6
+                  versionName "1.5"
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -79,6 +79,13 @@ jobs:
               <uses-permission android:name="android.permission.RECORD_AUDIO" />
               <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
               <uses-permission android:name="android.permission.CALL_PHONE" />
+              <queries>
+                  <package android:name="com.instagram.android" />
+                  <package android:name="com.whatsapp" />
+                  <package android:name="com.google.android.gm" />
+                  <package android:name="org.telegram.messenger" />
+                  <package android:name="com.truecaller" />
+              </queries>
               <application android:label="GN-VOX" android:theme="@style/AppTheme" android:usesCleartextTraffic="true">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
@@ -124,6 +131,19 @@ jobs:
                   fun setVipList(csv: String) {{
                       getSharedPreferences("gnvox_prefs", Context.MODE_PRIVATE)
                           .edit().putString("vip_list", csv).apply()
+                  }}
+
+                  @JavascriptInterface
+                  fun openApp(pkg: String) {{
+                      runOnUiThread {{
+                          try {{
+                              val launch = packageManager.getLaunchIntentForPackage(pkg)
+                              if (launch != null) {{
+                                  launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                  startActivity(launch)
+                              }}
+                          }} catch (_: Exception) {{}}
+                      }}
                   }}
 
                   @JavascriptInterface
@@ -192,6 +212,11 @@ jobs:
                               }} else {{
                                   startActivity(Intent(Intent.ACTION_DIAL, uri))
                               }}
+                              return true
+                          }}
+                          val h = uri.host ?: ""
+                          if (h.contains("wa.me") || h.contains("whatsapp.com")) {{
+                              startActivity(Intent(Intent.ACTION_VIEW, uri))
                               return true
                           }}
                           return false
