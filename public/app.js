@@ -1,7 +1,7 @@
-let unlocked = false;
+let unlocked = localStorage.getItem("gnvox_locked") !== "1";
 let entered = false;
 let mode = new URLSearchParams(window.location.search).get("client") || "clinic";
-let activeTab = "VERIFIED";
+let activeTab = unlocked ? "VERIFIED" : "BLOCKED";
 let allItems = [];
 let voiceText = "";
 let lastSpoken = "";
@@ -14,14 +14,47 @@ let lastTranscript = "";
 const audioCache = {};
 
 const micLangs = [
-  { code: "en-IN", label: "Mic: English (Tap to switch ML / HI)" },
-  { code: "ml-IN", label: "Mic: മലയാളം (Tap to switch HI / EN)" },
-  { code: "hi-IN", label: "Mic: हिन्दी (Tap to switch EN / ML)" }
+  { code: "en-IN", label: "Mic: English (Tap for ML / HI)" },
+  { code: "ml-IN", label: "Mic: മലയാളം (Tap for HI / EN)" },
+  { code: "hi-IN", label: "Mic: हिन्दी (Tap for EN / ML)" }
 ];
 let langIdx = 0;
 
 function apiPath(route) {
   return ["", "api", route].join("/");
+}
+
+function updateLockBadge() {
+  const b = document.getElementById("lockBtn");
+  if (!b) return;
+  if (unlocked) {
+    b.textContent = "Open";
+    b.className = "px-2.5 py-1 rounded-full text-xs text-emerald-400 bg-emerald-950/50 border border-emerald-800/50";
+  } else {
+    b.textContent = "Sealed";
+    b.className = "px-2.5 py-1 rounded-full text-xs text-red-400 bg-[#1F1315] border border-red-900/50";
+  }
+}
+
+function sealChatNow(customMsg) {
+  unlocked = false;
+  localStorage.setItem("gnvox_locked", "1");
+  activeTab = "BLOCKED";
+  updateLockBadge();
+  const msg = customMsg || "Chat locked. Private records are sealed until you speak or enter your 4-digit code.";
+  voiceText = msg;
+  const box = document.getElementById("voiceBox");
+  if (box) box.textContent = msg;
+  refresh(false);
+  speakAuto(true);
+}
+
+function handleLockButton() {
+  if (unlocked) {
+    sealChatNow();
+  } else {
+    openPin();
+  }
 }
 
 function setStatus(txt, listening) {
@@ -37,20 +70,22 @@ function setStatus(txt, listening) {
 
 function resumeMic() {
   isSpeaking = false;
-  if (!entered || !rec) return;
+  if (!entered) return;
   setStatus("● Listening", true);
   setTimeout(function () {
-    if (!isSpeaking && rec) {
-      try { rec.start(); } catch (err) {}
+    if (!isSpeaking) {
+      startVoiceListener();
     }
-  }, 300);
+  }, 350);
 }
 
 function pauseMic() {
   isSpeaking = true;
   if (silenceTimer) clearTimeout(silenceTimer);
-  if (!rec) return;
-  try { rec.stop(); } catch (err) {}
+  if (rec) {
+    try { rec.abort(); } catch (err) {}
+    rec = null;
+  }
 }
 
 function fallbackSpeak(text, reason) {
@@ -116,7 +151,16 @@ async function speakAuto(force) {
 }
 
 function extractPinFromSpeech(raw) {
-  let s = raw.toLowerCase().replace(/[^a-z0-9\s]/g, " ");
+  let s = raw.toLowerCase();
+  const mlMap = {
+    "പൂജ്യം": "0", "ഒന്ന്": "1", "രണ്ട്": "2", "മൂന്ന്": "3", "നാല്": "4",
+    "അഞ്ച്": "5", "ആറ്": "6", "ഏഴ്": "7", "എട്ട്": "8", "ഒൻപത്": "9", "ഒമ്പത്": "9",
+    "शून्य": "0", "एक": "1", "दो": "2", "तीन": "3", "चार": "4",
+    "पांच": "5", "पाँच": "5", "छह": "6", "सात": "7", "आठ": "8", "नौ": "9"
+  };
+  Object.keys(mlMap).forEach(function (k) {
+    s = s.split(k).join(" " + mlMap[k] + " ");
+  });
   s = s.replace(/\b(twenty\s*five)\b/g, "25").replace(/\b(eighty)\b/g, "80").replace(/\b(hundred|thousand)\b/g, " ");
   const wordMap = {
     zero: "0", oh: "0", o: "0",
@@ -138,12 +182,32 @@ function extractPinFromSpeech(raw) {
   return m ? m[1] : null;
 }
 
+function isLockCommand(raw) {
+  const lower = raw.toLowerCase();
+  return /lock\s*(the\s*)?chat|seal\s*(the\s*)?chat|ലോക്ക്\s*ചാറ്റ്|ചാറ്റ്\s*ലോക്ക്|ലോക്ക്\s*ചെയ്യൂ|लॉक\s*चैट|चैट\s*लॉक|लॉक\s*करो/.test(lower);
+}
+
+function triggerMultilingualLock(raw) {
+  let lockMsg = "Chat locked. Private records are sealed until you speak or enter your 4-digit code.";
+  if (/[\u0D00-\u0D7F]/.test(raw)) {
+    lockMsg = "ചാറ്റ് ലോക്ക് ചെയ്തു. നിങ്ങളുടെ 4 അക്ക കോഡ് പറയുകയോ ടൈപ്പ് ചെയ്യുകയോ ചെയ്യുന്നത് വരെ വിവരങ്ങൾ സുരക്ഷിതമാണ്.";
+  } else if (/[\u0900-\u097F]/.test(raw)) {
+    lockMsg = "चैट लॉक हो गई है। जब तक आप अपना 4 अंकों का कोड नहीं बोलते या दर्ज करते, निजी रिकॉर्ड सुरक्षित हैं।";
+  }
+  sealChatNow(lockMsg);
+}
+
 async function handleVoiceCommand(spoken) {
   const text = spoken.trim();
   if (!text) return;
   lastTranscript = "";
   const box = document.getElementById("voiceBox");
   if (box) box.textContent = "“" + text + "”";
+
+  if (unlocked && isLockCommand(text)) {
+    triggerMultilingualLock(text);
+    return;
+  }
 
   const detectedPin = extractPinFromSpeech(text);
   if (detectedPin && !unlocked) {
@@ -159,6 +223,10 @@ async function handleVoiceCommand(spoken) {
       body: JSON.stringify({ query: text, unlocked: unlocked, mode: mode })
     });
     const d = await res.json();
+    if (d.action === "LOCK_CHAT") {
+      sealChatNow(d.voice);
+      return;
+    }
     if (d.mode && d.mode !== mode) {
       mode = d.mode;
     }
@@ -181,9 +249,12 @@ function startVoiceListener() {
     setStatus("● Mic Unavailable", false);
     return;
   }
+  if (rec) {
+    try { rec.abort(); } catch (e) {}
+  }
   rec = new SR();
   rec.lang = micLangs[langIdx].code;
-  rec.continuous = true;
+  rec.continuous = false;
   rec.interimResults = true;
   rec.onstart = function () {
     setStatus("● Listening", true);
@@ -199,9 +270,18 @@ function startVoiceListener() {
     const hint = document.getElementById("micHint");
     if (hint) hint.textContent = "Heard: " + transcript;
 
+    if (unlocked && isLockCommand(transcript)) {
+      if (silenceTimer) clearTimeout(silenceTimer);
+      lastTranscript = "";
+      pauseMic();
+      triggerMultilingualLock(transcript);
+      return;
+    }
+
     const instantPin = extractPinFromSpeech(transcript);
     if (instantPin && !unlocked) {
       if (silenceTimer) clearTimeout(silenceTimer);
+      lastTranscript = "";
       pauseMic();
       verifyCode(instantPin);
       return;
@@ -214,17 +294,21 @@ function startVoiceListener() {
         pauseMic();
         handleVoiceCommand(toSend);
       }
-    }, 1300);
+    }, 1000);
   };
   rec.onerror = function (e) {
     if (e.error === "no-speech" || e.error === "aborted") {
       resumeMic();
     } else {
-      setStatus("● Tap Mic (" + e.error + ")", false);
+      setStatus("● Tap Orb (" + e.error + ")", false);
     }
   };
   rec.onend = function () {
-    if (entered && !isSpeaking) {
+    if (lastTranscript && !isSpeaking) {
+      const toSend = lastTranscript;
+      pauseMic();
+      handleVoiceCommand(toSend);
+    } else if (entered && !isSpeaking) {
       resumeMic();
     }
   };
@@ -232,36 +316,33 @@ function startVoiceListener() {
 }
 
 function manualMicWake() {
+  if (lastTranscript && !isSpeaking) {
+    const toSend = lastTranscript;
+    pauseMic();
+    handleVoiceCommand(toSend);
+    return;
+  }
   if (activeAudio) {
     activeAudio.pause();
     activeAudio = null;
   }
   isSpeaking = false;
-  setStatus("● Listening", true);
-  if (!rec) {
-    startVoiceListener();
-  } else {
-    try { rec.stop(); } catch (e) {}
-    setTimeout(function () {
-      try { rec.start(); } catch (err) {}
-    }, 200);
-  }
+  startVoiceListener();
 }
 
 function cycleMicLang() {
   langIdx = (langIdx + 1) % micLangs.length;
   const hint = document.getElementById("micHint");
   if (hint) hint.textContent = micLangs[langIdx].label;
-  if (rec) {
-    rec.lang = micLangs[langIdx].code;
-    manualMicWake();
-  }
+  manualMicWake();
 }
 
 async function enterApp() {
   entered = true;
   const ov = document.getElementById("entryOverlay");
   if (ov) ov.classList.add("hidden");
+  const lockBtn = document.getElementById("lockBtn");
+  if (lockBtn) lockBtn.onclick = handleLockButton;
   const badge = document.getElementById("voiceBadge");
   if (badge) badge.onclick = manualMicWake;
   const hint = document.getElementById("micHint");
@@ -310,7 +391,7 @@ function renderItems() {
   if (shown.length === 0) {
     const empty = document.createElement("div");
     empty.className = "py-8 text-center text-xs text-[#8E8EA0]";
-    empty.textContent = unlocked ? "No records in this view." : "Records sealed until Lock 2 is verified.";
+    empty.textContent = unlocked ? "No records in this view." : "Chat sealed. Speak or enter your 4-digit code to view.";
     list.appendChild(empty);
     return;
   }
@@ -389,9 +470,8 @@ async function verifyCode(codeStr) {
   const d = await res.json();
   if (d.unlocked) {
     unlocked = true;
-    const b = document.getElementById("lockBtn");
-    b.textContent = "Unlocked";
-    b.className = "px-2.5 py-1 rounded-full text-xs text-emerald-400 bg-emerald-950/50 border border-emerald-800/50";
+    localStorage.removeItem("gnvox_locked");
+    updateLockBadge();
     closePin();
     activeTab = "VERIFIED";
     setTab("VERIFIED");
@@ -406,6 +486,7 @@ async function verifyCode(codeStr) {
 }
 
 async function refresh(forceSpeak) {
+  updateLockBadge();
   const pill = document.getElementById("modePill");
   if (pill) pill.textContent = mode.charAt(0).toUpperCase() + mode.slice(1);
 
