@@ -207,8 +207,8 @@ function triggerMultilingualLock(raw) {
 
 function normalizeContactKey(name) {
   const n = name.toLowerCase().trim();
-  if (/^(amma|umma|a ma|ama|mom|mother)\$/.test(n)) return "amma";
-  if (/^(achan|acha|dad|father|papa)\$/.test(n)) return "achan";
+  if (/^(amma|umma|a ma|ama|mom|mother)$/.test(n)) return "amma";
+  if (/^(achan|acha|dad|father|papa)$/.test(n)) return "achan";
   return n;
 }
 
@@ -305,14 +305,14 @@ function tryVoiceCall(raw) {
 
 function hasWakeWord(raw) {
   if (!aideName || aideName === "Aide") return /\b(hey|hi|ok|okay|hello)\b/i.test(raw);
-  const prefix = aideName.slice(0, 3).replace(/[.*+?^\${}()|[\]\\]/g, "\\\$&");
+  const prefix = aideName.slice(0, 3).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const rx = new RegExp("(?:hey|hi|ok|okay|hello|ഹേ|ഹായ്|हे)\\s+" + prefix + "|\\b" + prefix + "[a-zA-Z\\u0D00-\\u0D7F\\u0900-\\u097F]*\\b", "i");
   return rx.test(raw);
 }
 
 function stripWakePrefix(raw) {
   if (!aideName || aideName === "Aide") return raw;
-  const prefix = aideName.slice(0, 3).replace(/[.*+?^\${}()|[\]\\]/g, "\\\$&");
+  const prefix = aideName.slice(0, 3).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const rx = new RegExp("^(?:hey|hi|ok|okay|hello|ഹേ|ഹായ്|हे)?\\s*" + prefix + "[a-zA-Z\\u0D00-\\u0D7F\\u0900-\\u097F]*[,\\s]*", "i");
   const cleaned = raw.replace(rx, "").trim();
   return cleaned || ("Yes boss, " + aideName + " is listening.");
@@ -814,4 +814,35 @@ function openPin() {
 }
 
 function closePin() {
-  document.get
+  document.getElementById("pinModal").classList.add("hidden");
+}
+
+function drawPin() {
+  document.getElementById("pinScreen").textContent = pin.padEnd(4, "-");
+}
+
+async function tapKey(k) {
+  if (k === "C") {
+    pin = "";
+    return drawPin();
+  }
+  if (pin.length < 4) pin += k;
+  drawPin();
+  if (pin.length === 4) {
+    await verifyCode(pin);
+  }
+}
+
+["1", "2", "3", "4", "5", "6", "7", "8", "9", "C", "0"].forEach(function (k) {
+  const b = document.createElement("button");
+  b.textContent = k;
+  b.className = "py-2.5 rounded-xl bg-[#212121] hover:bg-[#2A2A2A] text-white";
+  b.onclick = function () { tapKey(k); };
+  document.getElementById("pad").appendChild(b);
+});
+
+setInterval(function () {
+  if (entered && !isRecording && !isSpeaking) refresh(false);
+}, 4000);
+
+refresh(false);
