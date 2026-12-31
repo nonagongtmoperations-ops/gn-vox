@@ -10,3 +10,6 @@ binding = "ASSETS"
 binding = "DB"
 database_name = "gnvox_db"
 database_id = "7629c120-a1c1-4afb-8532-a0251c6e8af7"
+
+[ai]
+binding = "AI"
