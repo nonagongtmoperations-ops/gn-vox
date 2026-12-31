@@ -179,20 +179,22 @@ export async function onRequest(context) {
     let action = "NONE";
     let nextMode = mode;
 
-    if (/sleep\s*on|turn\s*on\s*sleep|enable\s*sleep|sleep\s*mode\s*on|turn\s*on\s*sleep\s*mode|ഉറങ്ങാൻ|സ്ലീപ് ഓൺ|सोने जा|स्लीप ऑन/.test(lower)) {
+    if (/sleep\s*on|turn\s*on\s*sleep|enable\s*sleep|sleep\s*mode\s*on|turn\s*on\s*sleep\s*mode|sleep\s*mode|ഉറങ്ങാൻ|സ്ലീപ് ഓൺ|सोने जा|स्लीप ऑन/.test(lower) && !/off|disable|wake/.test(lower)) {
       await env.DB.prepare("UPDATE vault_state SET sleep_shield = 1 WHERE id = 1").run();
-      action = "SLEEP_ON";
-      if (/notify|alert|urgent|call|msg|message/.test(lower)) {
-        return json({
-          action: "SLEEP_ON",
-          mode: nextMode,
-          sleepShield: true,
-          voice: "Sleep mode is now on, boss. I will silence casual messages and alert you out loud if any urgent message or call arrives."
-        });
-      }
+      return json({
+        action: "SLEEP_ON",
+        mode: nextMode,
+        sleepShield: true,
+        voice: "Sleep mode is now on, boss. Casual messages are silenced and only emergencies or watched contacts will alert you."
+      });
     } else if (/sleep\s*off|turn\s*off\s*sleep|wake\s*up|disable\s*sleep|turn\s*off\s*sleep\s*mode|സ്ലീപ് ഓഫ്|ഉണരുക|स्लीप ऑफ|जाग/.test(lower)) {
       await env.DB.prepare("UPDATE vault_state SET sleep_shield = 0 WHERE id = 1").run();
-      action = "SLEEP_OFF";
+      return json({
+        action: "SLEEP_OFF",
+        mode: nextMode,
+        sleepShield: false,
+        voice: "Sleep mode is now off, boss. All notifications are visible."
+      });
     } else if (/clinic|hospital|doctor|ക്ലിനിക്ക്|क्लिनिक/.test(lower)) {
       nextMode = "clinic";
       action = "MODE";
@@ -211,12 +213,38 @@ export async function onRequest(context) {
     const st = await env.DB.prepare("SELECT sleep_shield FROM vault_state WHERE id = 1").first();
     const sleepShield = st ? st.sleep_shield === 1 : false;
 
-    if (action === "SLEEP_ON") {
+    const appFilters = [
+      { key: "whatsapp", label: "WhatsApp" },
+      { key: "email", label: "Email" },
+      { key: "gmail", label: "Email" },
+      { key: "instagram", label: "Instagram" },
+      { key: "telegram", label: "Telegram" },
+      { key: "truecaller", label: "Truecaller" },
+      { key: "sms", label: "SMS" }
+    ];
+    const requestedApp = appFilters.find((a) => lower.includes(a.key));
+    if (requestedApp) {
+      const appItems = items.filter((i) => i.title.toLowerCase().startsWith(requestedApp.label.toLowerCase() + ":"));
+      if (appItems.length === 0) {
+        return json({
+          action,
+          mode: nextMode,
+          sleepShield,
+          voice: "Boss, there are zero new " + requestedApp.label + " messages right now."
+        });
+      }
+      const listTxt = appItems.slice(0, 3).map((m) => {
+        const tm = m.proof_receipt.match(/Time:\s*([^|]+)/);
+        const when = tm ? tm[1].trim() : "today";
+        const senderOnly = m.title.replace(/^[^:]+:\s*/, "");
+        return senderOnly + " at " + when + " saying: " + m.detail;
+      });
       return json({
-        action: "SLEEP_ON",
+        action: "SHOW_TAB",
+        tab: appItems[0].bucket,
         mode: nextMode,
-        sleepShield: true,
-        voice: "Sleep mode is now on, boss. I will only alert you for emergencies or watched contacts."
+        sleepShield,
+        voice: "Boss, on " + requestedApp.label + " you have: " + listTxt.join(". Next, ") + "."
       });
     }
 
@@ -225,7 +253,7 @@ export async function onRequest(context) {
         action,
         mode: nextMode,
         sleepShield,
-        voice: "Boss, there are zero serious WhatsApp, Email, or Telegram messages right now. Everything is clear."
+        voice: "Boss, there are zero messages right now. Everything is clear."
       });
     }
 
@@ -241,7 +269,7 @@ export async function onRequest(context) {
         const prefix = idx === 0 ? "First, highest priority: " : "Next, ";
         const tm = it.proof_receipt.match(/Time:\s*([^|]+)/);
         const when = tm ? tm[1].trim() : "today";
-        const urgLabel = it.urgency_pct >= 50 ? (" at " + it.urgency_pct + " percent urgency") : " (casual message, low urgency)";
+        const urgLabel = it.urgency_pct >= 50 ? (" at " + it.urgency_pct + " percent urgency") : " (casual)";
         return prefix + it.title + " at " + when + ", saying " + it.detail + urgLabel + ".";
       });
       return json({
@@ -265,7 +293,7 @@ export async function onRequest(context) {
           tab: m.bucket,
           mode: nextMode,
           sleepShield,
-          voice: "Boss, found " + exactMatches.length + " " + (exactMatches.length === 1 ? "record" : "records") + " around " + targetPct + " percent: " + m.title + ", message: " + m.detail + ", at " + m.confidence_pct + " percent confidence and " + m.urgency_pct + " percent urgency."
+          voice: "Boss, found " + exactMatches.length + " " + (exactMatches.length === 1 ? "record" : "records") + " around " + targetPct + " percent: " + m.title + ", message: " + m.detail + "."
         });
       }
       return json({
@@ -288,19 +316,18 @@ export async function onRequest(context) {
       });
     }
 
-    if (/whatsapp|telegram|instagram|email|truecaller|new|recent|latest|check|msg|message|any/.test(lower)) {
+    if (/new|recent|latest|check|msg|message|any/.test(lower)) {
       const recentList = items.slice(0, 3).map((m) => {
         const tm = m.proof_receipt.match(/Time:\s*([^|]+)/);
         const when = tm ? tm[1].trim() : "today";
-        const urgNote = m.urgency_pct >= 50 ? (" (" + m.urgency_pct + " percent urgent)") : " (casual, not urgent)";
-        return m.title + " at " + when + " saying " + m.detail + urgNote;
+        return m.title + " at " + when + " saying " + m.detail;
       });
       return json({
         action: "SHOW_TAB",
         tab: items[0].bucket,
         mode: nextMode,
         sleepShield,
-        voice: "Boss, here are your latest messages: " + recentList.join(". Next, ") + "."
+        voice: "Boss, your latest messages are: " + recentList.join(". Next, ") + "."
       });
     }
 
@@ -341,25 +368,13 @@ export async function onRequest(context) {
       });
     }
 
-    if (/are you sure/.test(lower)) {
-      const tMatch = top.proof_receipt.match(/Time:\s*([^|]+)/);
-      const whenStr = tMatch ? tMatch[1].trim() : "today";
-      return json({
-        action: "SHOW_TAB",
-        tab: top.bucket,
-        mode: nextMode,
-        sleepShield,
-        voice: "Yes boss, I am sure. " + top.title + " arrived at " + whenStr + " saying " + top.detail + ", verified via " + top.proof_receipt + "."
-      });
-    }
-
     if (env.AI) {
       try {
         const sysPrompt =
           "You are " + profile.aide_name + ", a loyal personal operations aide inside GN-VOX. " +
           "RULE 1: Address the user respectfully as 'boss' (or 'ബോസ്' in Malayalam, 'बॉस' in Hindi). " +
-          "RULE 2: Reply 100% in the SAME language as the user (English, Malayalam, or Hindi). Never start with 'Yes boss, I am sure' unless the user asks 'are you sure'. " +
-          "RULE 3: State WHO sent the message, WHICH app (WhatsApp/Email/Telegram), WHAT it says, and WHEN it arrived from the LIVE D1 DATABASE below. Only mention urgency % if urgency_pct >= 50. Keep it crisp (2 sentences). " +
+          "RULE 2: Reply 100% in the SAME language as the user (English, Malayalam, or Hindi). " +
+          "RULE 3: State WHO sent the message, WHICH app, WHAT it says, and WHEN it arrived from the LIVE D1 DATABASE below. Keep it crisp (2 sentences). " +
           "LIVE D1 DATABASE: " + JSON.stringify(items.slice(0, 6));
 
         const aiOut = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
@@ -399,11 +414,16 @@ export async function onRequest(context) {
       return json({ ok: true, ignored: "status_banner" });
     }
 
-    const isSeriousChannel = /whatsapp|email|telegram|call|sms/.test(appLower);
-    const isCasualSocial = /snapchat|instagram|facebook|youtube|android/.test(appLower);
-
-    if (isCasualSocial && !/urgent|emergency|hospital|accident/.test(lower)) {
+    if (/snapchat|youtube|android/.test(appLower) && !/urgent|emergency|hospital|accident/.test(lower)) {
       return json({ ok: true, ignored: "casual_social_app" });
+    }
+
+    const dupRow = await env.DB.prepare(
+      "SELECT id FROM truth_queue WHERE topic = ? AND title LIKE ? AND detail = ? ORDER BY id DESC LIMIT 1"
+    ).bind(client, appName + ": " + sender + "%", text.slice(0, 120)).first();
+
+    if (dupRow) {
+      return json({ ok: true, ignored: "duplicate_notification" });
     }
 
     const existing = await env.DB.prepare(
@@ -417,6 +437,7 @@ export async function onRequest(context) {
     }
     const burstCount = prevCount + 1;
 
+    const isSeriousChannel = /whatsapp|email|telegram|call|sms/.test(appLower);
     const isFamily = /daughter|mom|dad|wife|husband|home|amma|achan/.test(lower) ? 1 : 0;
     const isVagueCall = /call me|are you free|need to talk|talk to you/.test(lower);
     const isTrueEmergency = /emergency|hospital|accident|help me|need help|urgent|asap|right now|ambulance|police|danger/.test(lower);
@@ -427,7 +448,7 @@ export async function onRequest(context) {
     let bucket = "CHANCE";
     let confidence = 20;
     let urgency = 15;
-    let reason = "Casual message (Low urgency)";
+    let reason = "Casual message";
 
     if (isSpam) {
       bucket = "BLOCKED";
@@ -448,7 +469,7 @@ export async function onRequest(context) {
       bucket = "CHANCE";
       confidence = 55;
       urgency = 50;
-      reason = "50% Urgent: Call request on " + appName;
+      reason = "Call request on " + appName;
     }
 
     const newTitle = appName + ": " + sender + (burstCount > 1 ? " (" + burstCount + "x)" : "");
