@@ -7,18 +7,10 @@ let voiceText = "";
 let lastSpoken = "";
 let pin = "";
 let activeAudio = null;
-let rec = null;
-let isSpeaking = false;
-let silenceTimer = null;
-let lastTranscript = "";
+let mediaRec = null;
+let audioChunks = [];
+let isRecording = false;
 const audioCache = {};
-
-const micLangs = [
-  { code: "en-IN", label: "Mic: English (Tap for ML / HI)" },
-  { code: "ml-IN", label: "Mic: മലയാളം (Tap for HI / EN)" },
-  { code: "hi-IN", label: "Mic: हिन्दी (Tap for EN / ML)" }
-];
-let langIdx = 0;
 
 function apiPath(route) {
   return ["", "api", route].join("/");
@@ -41,7 +33,7 @@ function sealChatNow(customMsg) {
   localStorage.setItem("gnvox_locked", "1");
   activeTab = "BLOCKED";
   updateLockBadge();
-  const msg = customMsg || "Chat locked. Private records are sealed until you speak or enter your 4-digit code.";
+  const msg = customMsg || "Understood boss. Private records are now sealed.";
   voiceText = msg;
   const box = document.getElementById("voiceBox");
   if (box) box.textContent = msg;
@@ -57,34 +49,14 @@ function handleLockButton() {
   }
 }
 
-function setStatus(txt, listening) {
+function setStatus(txt, active) {
   const b = document.getElementById("voiceBadge");
   if (b) b.textContent = txt;
   const orb = document.getElementById("micOrb");
   if (orb) {
-    orb.className = listening
-      ? "w-14 h-14 rounded-full bg-emerald-400 text-[#0D0D0D] flex items-center justify-center shadow-lg ring-4 ring-emerald-400/25 transition"
+    orb.className = active
+      ? "w-14 h-14 rounded-full bg-red-500 text-white flex items-center justify-center shadow-lg ring-4 ring-red-500/30 animate-pulse transition"
       : "w-14 h-14 rounded-full bg-white text-[#0D0D0D] flex items-center justify-center shadow-lg active:scale-95 transition";
-  }
-}
-
-function resumeMic() {
-  isSpeaking = false;
-  if (!entered) return;
-  setStatus("● Listening", true);
-  setTimeout(function () {
-    if (!isSpeaking) {
-      startVoiceListener();
-    }
-  }, 350);
-}
-
-function pauseMic() {
-  isSpeaking = true;
-  if (silenceTimer) clearTimeout(silenceTimer);
-  if (rec) {
-    try { rec.abort(); } catch (err) {}
-    rec = null;
   }
 }
 
@@ -93,25 +65,22 @@ function fallbackSpeak(text, reason) {
     const box = document.getElementById("voiceBox");
     if (box) box.textContent = "[" + reason + "] " + text;
   }
-  if (!("speechSynthesis" in window) || !text) return resumeMic();
-  pauseMic();
+  setStatus("● Tap Mic to Speak", false);
+  if (!("speechSynthesis" in window) || !text) return;
   window.speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
   u.rate = 1.12;
-  u.onend = function () { resumeMic(); };
-  u.onerror = function () { resumeMic(); };
   window.speechSynthesis.speak(u);
 }
 
 function playBlobUrl(audioUrl) {
-  pauseMic();
   activeAudio = new Audio(audioUrl);
   setStatus("● Speaking", false);
-  activeAudio.onended = function () { resumeMic(); };
-  activeAudio.onerror = function () { resumeMic(); };
+  activeAudio.onended = function () { setStatus("● Tap Mic to Speak", false); };
+  activeAudio.onerror = function () { setStatus("● Tap Mic to Speak", false); };
   activeAudio.play().catch(function () {
     lastSpoken = "";
-    resumeMic();
+    setStatus("● Tap Mic to Speak", false);
   });
 }
 
@@ -188,19 +157,21 @@ function isLockCommand(raw) {
 }
 
 function triggerMultilingualLock(raw) {
-  let lockMsg = "Chat locked. Private records are sealed until you speak or enter your 4-digit code.";
+  let lockMsg = "Understood boss. Chat locked and private records are sealed.";
   if (/[\u0D00-\u0D7F]/.test(raw)) {
-    lockMsg = "ചാറ്റ് ലോക്ക് ചെയ്തു. നിങ്ങളുടെ 4 അക്ക കോഡ് പറയുകയോ ടൈപ്പ് ചെയ്യുകയോ ചെയ്യുന്നത് വരെ വിവരങ്ങൾ സുരക്ഷിതമാണ്.";
+    lockMsg = "ശരി ബോസ്, ചാറ്റ് ലോക്ക് ചെയ്തു. വിവരങ്ങൾ ഇപ്പോൾ സുരക്ഷിതമാണ്.";
   } else if (/[\u0900-\u097F]/.test(raw)) {
-    lockMsg = "चैट लॉक हो गई है। जब तक आप अपना 4 अंकों का कोड नहीं बोलते या दर्ज करते, निजी रिकॉर्ड सुरक्षित हैं।";
+    lockMsg = "ठीक है बॉस, चैट लॉक कर दी गई है। निजी रिकॉर्ड अब सुरक्षित हैं।";
   }
   sealChatNow(lockMsg);
 }
 
 async function handleVoiceCommand(spoken) {
   const text = spoken.trim();
-  if (!text) return;
-  lastTranscript = "";
+  if (!text) {
+    setStatus("● Didn't catch that — tap mic", false);
+    return;
+  }
   const box = document.getElementById("voiceBox");
   if (box) box.textContent = "“" + text + "”";
 
@@ -236,108 +207,65 @@ async function handleVoiceCommand(spoken) {
       if (box) box.textContent = d.voice;
       speakAuto(true);
     } else {
-      resumeMic();
+      setStatus("● Tap Mic to Speak", false);
     }
   } catch (e) {
-    resumeMic();
+    setStatus("● Tap Mic to Speak", false);
   }
 }
 
-function startVoiceListener() {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) {
-    setStatus("● Mic Unavailable", false);
-    return;
-  }
-  if (rec) {
-    try { rec.abort(); } catch (e) {}
-  }
-  rec = new SR();
-  rec.lang = micLangs[langIdx].code;
-  rec.continuous = false;
-  rec.interimResults = true;
-  rec.onstart = function () {
-    setStatus("● Listening", true);
-  };
-  rec.onresult = function (e) {
-    let combined = "";
-    for (let i = e.resultIndex; i < e.results.length; i++) {
-      combined += e.results[i][0].transcript;
-    }
-    const transcript = combined.trim();
-    if (!transcript) return;
-    lastTranscript = transcript;
-    const hint = document.getElementById("micHint");
-    if (hint) hint.textContent = "Heard: " + transcript;
-
-    if (unlocked && isLockCommand(transcript)) {
-      if (silenceTimer) clearTimeout(silenceTimer);
-      lastTranscript = "";
-      pauseMic();
-      triggerMultilingualLock(transcript);
-      return;
-    }
-
-    const instantPin = extractPinFromSpeech(transcript);
-    if (instantPin && !unlocked) {
-      if (silenceTimer) clearTimeout(silenceTimer);
-      lastTranscript = "";
-      pauseMic();
-      verifyCode(instantPin);
-      return;
-    }
-
-    if (silenceTimer) clearTimeout(silenceTimer);
-    silenceTimer = setTimeout(function () {
-      if (lastTranscript && !isSpeaking) {
-        const toSend = lastTranscript;
-        pauseMic();
-        handleVoiceCommand(toSend);
-      }
-    }, 1000);
-  };
-  rec.onerror = function (e) {
-    if (e.error === "no-speech" || e.error === "aborted") {
-      resumeMic();
-    } else {
-      setStatus("● Tap Orb (" + e.error + ")", false);
-    }
-  };
-  rec.onend = function () {
-    if (lastTranscript && !isSpeaking) {
-      const toSend = lastTranscript;
-      pauseMic();
-      handleVoiceCommand(toSend);
-    } else if (entered && !isSpeaking) {
-      resumeMic();
-    }
-  };
-  try { rec.start(); } catch (err) {}
-}
-
-function manualMicWake() {
-  if (lastTranscript && !isSpeaking) {
-    const toSend = lastTranscript;
-    pauseMic();
-    handleVoiceCommand(toSend);
-    return;
-  }
+async function manualMicWake() {
   if (activeAudio) {
     activeAudio.pause();
     activeAudio = null;
   }
-  isSpeaking = false;
-  startVoiceListener();
+  if (isRecording && mediaRec) {
+    mediaRec.stop();
+    return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    setStatus("● Mic Not Supported", false);
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    audioChunks = [];
+    mediaRec = new MediaRecorder(stream);
+    mediaRec.ondataavailable = function (e) {
+      if (e.data && e.data.size > 0) audioChunks.push(e.data);
+    };
+    mediaRec.onstop = async function () {
+      isRecording = false;
+      stream.getTracks().forEach(function (t) { t.stop(); });
+      const hint = document.getElementById("micHint");
+      if (hint) hint.textContent = "Tap mic to speak (English / മലയാളം / हिन्दी)";
+      setStatus("● Transcribing...", false);
+      const blob = new Blob(audioChunks, { type: "audio/webm" });
+      try {
+        const res = await fetch(apiPath("transcribe"), {
+          method: "POST",
+          body: blob
+        });
+        const d = await res.json();
+        await handleVoiceCommand(d.text || "");
+      } catch (err) {
+        setStatus("● Tap Mic to Speak", false);
+      }
+    };
+    isRecording = true;
+    mediaRec.start();
+    setStatus("● Listening (Tap orb to send)", true);
+    const hint = document.getElementById("micHint");
+    if (hint) hint.textContent = "Listening... tap red orb when done";
+    setTimeout(function () {
+      if (isRecording && mediaRec) mediaRec.stop();
+    }, 5500);
+  } catch (err) {
+    setStatus("● Allow Mic in Chrome", false);
+  }
 }
 
-function cycleMicLang() {
-  langIdx = (langIdx + 1) % micLangs.length;
-  const hint = document.getElementById("micHint");
-  if (hint) hint.textContent = micLangs[langIdx].label;
-  manualMicWake();
-}
-
-async function enterApp() {
+function enterApp() {
   entered = true;
   const ov = document.getElementById("entryOverlay");
   if (ov) ov.classList.add("hidden");
@@ -346,21 +274,7 @@ async function enterApp() {
   const badge = document.getElementById("voiceBadge");
   if (badge) badge.onclick = manualMicWake;
   const hint = document.getElementById("micHint");
-  if (hint) {
-    hint.textContent = micLangs[langIdx].label;
-    hint.className = "text-[11px] text-[#8E8EA0] cursor-pointer underline";
-    hint.onclick = cycleMicLang;
-  }
-
-  if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      stream.getTracks().forEach(function (t) { t.stop(); });
-    } catch (err) {
-      setStatus("● Allow Mic", false);
-    }
-  }
-  startVoiceListener();
+  if (hint) hint.textContent = "Tap mic to speak (English / മലയാളം / हिन्दी)";
   speakAuto(true);
 }
 
