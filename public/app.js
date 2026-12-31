@@ -1,6 +1,6 @@
 let unlocked = localStorage.getItem("gnvox_locked") !== "1";
 let entered = false;
-let mode = new URLSearchParams(window.location.search).get("client") || "clinic";
+let mode = new URLSearchParams(window.location.search).get("client") || "live";
 let activeTab = unlocked ? "VERIFIED" : "BLOCKED";
 let allItems = [];
 let voiceText = "";
@@ -149,7 +149,7 @@ function extractPinFromSpeech(raw) {
 
 function isLockCommand(raw) {
   const lower = raw.toLowerCase();
-  return /lock\s*(the\s*)?chat|seal\s*(the\s*)?chat|ലോക്ക്\s*ചാറ്റ്|ചാറ്റ്\s*ലോക്ക്|ലോക്ക്\s*ചെയ്യൂ|लॉक\s*चैट|चैट\s*लॉक|लॉक\s*करो/.test(lower);
+  return /\block\b|\bseal\b|ലോക്ക്|ചാറ്റ് ലോക്ക്|लॉक/.test(lower);
 }
 
 function triggerMultilingualLock(raw) {
