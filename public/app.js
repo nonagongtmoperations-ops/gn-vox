@@ -1,7 +1,7 @@
 localStorage.removeItem("gnvox_locked");
 let unlocked = true;
 let entered = false;
-let voiceEnabled = false;
+let voiceEnabled = true;
 let notifyUrgentLive = false;
 let vipWatchList = JSON.parse(localStorage.getItem("gnvox_vip_watch") || "[]");
 let lastAnnouncedId = Number(localStorage.getItem("gnvox_last_urgent_id") || "0");
@@ -30,8 +30,7 @@ function updateHeaderBadges() {
   const pill = document.getElementById("modePill");
   if (pill) {
     const label = mode.charAt(0).toUpperCase() + mode.slice(1);
-    const voiceTag = voiceEnabled ? " • Voice On" : " • Silent";
-    pill.textContent = (aideName && aideName !== "Aide" ? (aideName + " • " + label) : label) + voiceTag;
+    pill.textContent = aideName && aideName !== "Aide" ? (aideName + " • " + label) : label;
   }
 
   const b = document.getElementById("lockBtn");
@@ -52,9 +51,7 @@ function setStatus(txt, active) {
   if (orb) {
     orb.className = active
       ? "w-10 h-10 rounded-full bg-red-500 text-white flex items-center justify-center shrink-0 ring-4 ring-red-500/30 animate-pulse transition"
-      : voiceEnabled
-        ? "w-10 h-10 rounded-full bg-white text-[#0D0D0D] flex items-center justify-center shrink-0 active:scale-95 transition"
-        : "w-10 h-10 rounded-full bg-[#2A2A2A] text-[#8E8EA0] flex items-center justify-center shrink-0 active:scale-95 transition";
+      : "w-10 h-10 rounded-full bg-white text-[#0D0D0D] flex items-center justify-center shrink-0 active:scale-95 transition";
   }
 }
 
@@ -67,16 +64,16 @@ function stopAllSpeech() {
   if ("speechSynthesis" in window) {
     try { window.speechSynthesis.cancel(); } catch (e) {}
   }
-  setStatus(voiceEnabled ? "● Voice Active" : "● Voice Silent", false);
+  setStatus("● Ready", false);
 }
 
 function afterSpeechEnds() {
   isSpeaking = false;
-  setStatus(voiceEnabled ? "● Voice Active" : "● Voice Silent", false);
+  setStatus("● Ready", false);
 }
 
 function fallbackSpeak(text) {
-  if (!voiceEnabled || !("speechSynthesis" in window) || !text) {
+  if (!("speechSynthesis" in window) || !text) {
     afterSpeechEnds();
     return;
   }
@@ -90,10 +87,6 @@ function fallbackSpeak(text) {
 }
 
 function playBlobUrl(audioUrl) {
-  if (!voiceEnabled) {
-    afterSpeechEnds();
-    return;
-  }
   try {
     activeAudio.pause();
     activeAudio.currentTime = 0;
@@ -214,8 +207,8 @@ function triggerMultilingualLock(raw) {
 
 function normalizeContactKey(name) {
   const n = name.toLowerCase().trim();
-  if (/^(amma|umma|a ma|ama|mom|mother)$/.test(n)) return "amma";
-  if (/^(achan|acha|dad|father|papa)$/.test(n)) return "achan";
+  if (/^(amma|umma|a ma|ama|mom|mother)\$/.test(n)) return "amma";
+  if (/^(achan|acha|dad|father|papa)\$/.test(n)) return "achan";
   return n;
 }
 
@@ -312,14 +305,14 @@ function tryVoiceCall(raw) {
 
 function hasWakeWord(raw) {
   if (!aideName || aideName === "Aide") return /\b(hey|hi|ok|okay|hello)\b/i.test(raw);
-  const prefix = aideName.slice(0, 3).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const prefix = aideName.slice(0, 3).replace(/[.*+?^\${}()|[\]\\]/g, "\\\$&");
   const rx = new RegExp("(?:hey|hi|ok|okay|hello|ഹേ|ഹായ്|हे)\\s+" + prefix + "|\\b" + prefix + "[a-zA-Z\\u0D00-\\u0D7F\\u0900-\\u097F]*\\b", "i");
   return rx.test(raw);
 }
 
 function stripWakePrefix(raw) {
   if (!aideName || aideName === "Aide") return raw;
-  const prefix = aideName.slice(0, 3).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const prefix = aideName.slice(0, 3).replace(/[.*+?^\${}()|[\]\\]/g, "\\\$&");
   const rx = new RegExp("^(?:hey|hi|ok|okay|hello|ഹേ|ഹായ്|हे)?\\s*" + prefix + "[a-zA-Z\\u0D00-\\u0D7F\\u0900-\\u097F]*[,\\s]*", "i");
   const cleaned = raw.replace(rx, "").trim();
   return cleaned || ("Yes boss, " + aideName + " is listening.");
@@ -344,21 +337,25 @@ async function handleVoiceCommand(spoken) {
   const lower = text.toLowerCase();
   const box = document.getElementById("voiceBox");
 
-  if (wakePresent && /\b(active|activate|voice on|turn on|wake up|start voice|ആക്ടിവേറ്റ്|ഓൺ|चालू)\b/.test(lower)) {
+  if (wakePresent && /\b(active|activate|mic on|turn on|wake up|start|ആക്ടിവേറ്റ്|ഓൺ|चालू)\b/.test(lower)) {
     voiceEnabled = true;
     updateHeaderBadges();
-    const msg = "Voice active, boss. How can I help you?";
+    const msg = "Listening active now, boss. How can I help you?";
     voiceText = msg;
     if (box) box.textContent = msg;
     speakAuto(true);
+    setTimeout(manualMicWake, 2200);
     return;
   }
 
-  if (/\b(stop|quiet|mute|silence|turn off|voice off|deactivate|shut up|നിർത്തൂ|മതി|ചുപ്|बंद करो)\b/.test(lower) && text.split(" ").length <= 5) {
-    voiceEnabled = false;
-    stopAllSpeech();
-    updateHeaderBadges();
-    if (box) box.textContent = "Voice stopped, boss. Say 'Hey " + aideName + " active' whenever you want me to speak again.";
+  if (/\b(turn off|switch off|go off|deactivate|stop listening|mic off|ഓഫ്|ബന്ദ്|बंद करो)\b/.test(lower) && !/sleep/.test(lower)) {
+    if (isRecording && mediaRec) {
+      try { mediaRec.stop(); } catch (e) {}
+    }
+    const msg = "Mic turned off, boss. Say Hey " + aideName + " active or tap the mic whenever you want me to listen again.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
     return;
   }
 
@@ -377,7 +374,7 @@ async function handleVoiceCommand(spoken) {
     notifyUrgentLive = false;
     vipWatchList = [];
     localStorage.removeItem("gnvox_vip_watch");
-    const msg = "Custom voice alerts turned off, boss.";
+    const msg = "Custom voice alerts turned off, boss. I will still alert you for true emergencies.";
     voiceText = msg;
     if (box) box.textContent = msg;
     speakAuto(true);
@@ -394,7 +391,7 @@ async function handleVoiceCommand(spoken) {
     const maxId = allItems.reduce((mx, it) => Math.max(mx, Number(it.id) || 0), lastAnnouncedId);
     lastAnnouncedId = maxId;
     localStorage.setItem("gnvox_last_urgent_id", String(lastAnnouncedId));
-    const msg = "VIP alert set for " + person + ", boss.";
+    const msg = "VIP alert set for " + person + ", boss. I will notify you out loud when " + person + " messages or calls.";
     voiceText = msg;
     if (box) box.textContent = msg;
     speakAuto(true);
@@ -406,7 +403,7 @@ async function handleVoiceCommand(spoken) {
     const maxId = allItems.reduce((mx, it) => Math.max(mx, Number(it.id) || 0), lastAnnouncedId);
     lastAnnouncedId = maxId;
     localStorage.setItem("gnvox_last_urgent_id", String(lastAnnouncedId));
-    const msg = "Understood boss. I will alert you whenever a serious message or call arrives.";
+    const msg = "Understood boss. I will alert you out loud whenever a serious message or call arrives.";
     voiceText = msg;
     if (box) box.textContent = msg;
     speakAuto(true);
@@ -510,11 +507,7 @@ async function manualMicWake() {
       isRecording = false;
       stream.getTracks().forEach(function (t) { t.stop(); });
       const hint = document.getElementById("micHint");
-      if (hint) {
-        hint.textContent = voiceEnabled
-          ? ("Voice Active • Say 'Hey " + aideName + " stop' to silence")
-          : ("Voice Silent • Say 'Hey " + aideName + " active' to speak");
-      }
+      if (hint) hint.textContent = "Tap mic to speak or type in English, മലയാളം, हिन्दी";
       setStatus("● Processing...", false);
       const blob = new Blob(audioChunks, { type: mediaRec.mimeType || "audio/webm" });
       try {
@@ -548,8 +541,9 @@ async function manualMicWake() {
 
 function enterApp() {
   entered = true;
-  voiceEnabled = false;
+  voiceEnabled = true;
   if (unlocked) awaitingUpdateReply = true;
+  try { activeAudio.play().catch(function () {}); } catch (e) {}
   const ov = document.getElementById("entryOverlay");
   if (ov) ov.classList.add("hidden");
   const lockBtn = document.getElementById("lockBtn");
@@ -557,9 +551,9 @@ function enterApp() {
   const badge = document.getElementById("voiceBadge");
   if (badge) badge.onclick = function () { manualMicWake(); };
   const box = document.getElementById("voiceBox");
-  if (box) box.onclick = function () { if (voiceEnabled) speakAuto(true); };
+  if (box) box.onclick = function () { speakAuto(true); };
   updateHeaderBadges();
-  setStatus("● Voice Silent", false);
+  speakAuto(true);
 }
 
 function toggleMenu() {
@@ -726,7 +720,6 @@ async function refresh(forceSpeak) {
       if (box) box.textContent = alertMsg;
       activeTab = newMatch.bucket;
       setTab(newMatch.bucket);
-      if (newMatch.urgency_pct >= 95) voiceEnabled = true;
       speakAuto(true);
       return;
     }
@@ -821,35 +814,4 @@ function openPin() {
 }
 
 function closePin() {
-  document.getElementById("pinModal").classList.add("hidden");
-}
-
-function drawPin() {
-  document.getElementById("pinScreen").textContent = pin.padEnd(4, "-");
-}
-
-async function tapKey(k) {
-  if (k === "C") {
-    pin = "";
-    return drawPin();
-  }
-  if (pin.length < 4) pin += k;
-  drawPin();
-  if (pin.length === 4) {
-    await verifyCode(pin);
-  }
-}
-
-["1", "2", "3", "4", "5", "6", "7", "8", "9", "C", "0"].forEach(function (k) {
-  const b = document.createElement("button");
-  b.textContent = k;
-  b.className = "py-2.5 rounded-xl bg-[#212121] hover:bg-[#2A2A2A] text-white";
-  b.onclick = function () { tapKey(k); };
-  document.getElementById("pad").appendChild(b);
-});
-
-setInterval(function () {
-  if (entered && !isRecording && !isSpeaking) refresh(false);
-}, 4000);
-
-refresh(false);
+  document.get
