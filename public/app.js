@@ -5,6 +5,7 @@ let voiceText = "";
 let lastSpoken = "";
 let pin = "";
 let activeAudio = null;
+let rec = null;
 const audioCache = {};
 
 function apiPath(route) {
@@ -17,17 +18,15 @@ function fallbackSpeak(text, reason) {
   if (!("speechSynthesis" in window) || !text) return;
   window.speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
-  u.rate = 1.25;
+  u.rate = 1.22;
   window.speechSynthesis.speak(u);
 }
 
 function playBlobUrl(audioUrl) {
   const b = document.getElementById("voiceBadge");
   activeAudio = new Audio(audioUrl);
-  if (b) b.textContent = "● ELEVENLABS HUMAN";
-  activeAudio.play().catch(function () {
-    lastSpoken = "";
-  });
+  if (b) b.textContent = "● LISTENING & LIVE";
+  activeAudio.play().catch(function () { lastSpoken = ""; });
 }
 
 async function speakAuto(force) {
@@ -45,7 +44,7 @@ async function speakAuto(force) {
   }
 
   const b = document.getElementById("voiceBadge");
-  if (b) b.textContent = "⏳ LOADING VOICE...";
+  if (b) b.textContent = "⏳ SPEAKING...";
 
   try {
     const res = await fetch(apiPath("tts"), {
@@ -66,21 +65,108 @@ async function speakAuto(force) {
   }
 }
 
+function handleVoiceCommand(spoken) {
+  const cmd = spoken.toLowerCase().trim();
+  const box = document.getElementById("voiceBox");
+  if (box) box.textContent = "Heard: \"" + spoken + "\"";
+
+  const codeMatch = cmd.match(/\b(\d{4})\b/);
+  if (codeMatch && !unlocked) {
+    verifyCode(codeMatch[1]);
+    return;
+  }
+  if (/sleep on|turn on sleep|enable sleep|sleeping/.test(cmd)) {
+    setSleepState(true);
+  } else if (/sleep off|turn off sleep|wake up|disable sleep/.test(cmd)) {
+    setSleepState(false);
+  } else if (/clinic|hospital|doctor/.test(cmd)) {
+    setMode("clinic");
+  } else if (/real estate|realty|property/.test(cmd)) {
+    setMode("realestate");
+  } else if (/education|student|edu/.test(cmd)) {
+    setMode("education");
+  } else if (/live|client/.test(cmd)) {
+    setMode("live");
+  } else if (/40%|50%|partial|chance|check lead/.test(cmd)) {
+    voiceText = "Checking partial leads, boss. All partial inquiries remain locked at their verified confidence score until you approve them.";
+    document.getElementById("voiceBox").textContent = voiceText;
+    speakAuto(true);
+  } else if (/guard|fake|reputation/.test(cmd)) {
+    runGuard(false);
+  } else if (/briefing|status|update|report/.test(cmd)) {
+    refresh(true);
+  }
+}
+
+function startVoiceListener() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) return;
+  rec = new SR();
+  rec.lang = "en-IN";
+  rec.continuous = true;
+  rec.interimResults = false;
+  rec.onresult = function (e) {
+    const last = e.results[e.results.length - 1];
+    if (last && last.isFinal) {
+      handleVoiceCommand(last[0].transcript);
+    }
+  };
+  rec.onend = function () {
+    if (entered) {
+      try { rec.start(); } catch (err) {}
+    }
+  };
+  try { rec.start(); } catch (err) {}
+}
+
 function enterApp() {
   entered = true;
   const ov = document.getElementById("entryOverlay");
   if (ov) ov.classList.add("hidden");
+  startVoiceListener();
   speakAuto(true);
 }
 
-async function refresh() {
+async function setSleepState(turnOn) {
+  const btn = document.getElementById("sleepBtn");
+  const isOn = btn && btn.textContent.indexOf("ON") !== -1;
+  if (turnOn !== isOn) {
+    await fetch(apiPath("sleep"), { method: "POST" });
+  }
+  refresh(true);
+}
+
+async function verifyCode(codeStr) {
+  const res = await fetch(apiPath("unlock"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code: codeStr })
+  });
+  const d = await res.json();
+  if (d.unlocked) {
+    unlocked = true;
+    const b = document.getElementById("lockBtn");
+    b.textContent = "Lock 2: OPEN";
+    b.className = "px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-emerald-950 text-emerald-300 border border-emerald-700";
+    closePin();
+    refresh(true);
+  } else {
+    document.getElementById("pinMsg").textContent = d.voice;
+    voiceText = d.voice;
+    speakAuto(true);
+    pin = "";
+    drawPin();
+  }
+}
+
+async function refresh(forceSpeak) {
   const query = apiPath("state") + "?unlocked=" + (unlocked ? "1" : "0") + "&mode=" + encodeURIComponent(mode);
   const res = await fetch(query);
   const d = await res.json();
   voiceText = d.voice;
   document.getElementById("voiceBox").textContent = d.voice;
   document.getElementById("sleepBtn").textContent = d.sleepShield ? "Sleep: ON (85%+)" : "Sleep: OFF";
-  speakAuto(false);
+  speakAuto(Boolean(forceSpeak));
 
   const list = document.getElementById("queueList");
   list.innerHTML = "";
@@ -154,7 +240,7 @@ async function refresh() {
 
 function setMode(m) {
   mode = m;
-  refresh();
+  refresh(true);
 }
 
 async function testBurst(level) {
@@ -174,7 +260,7 @@ async function testBurst(level) {
       });
     }
   }
-  refresh();
+  refresh(true);
 }
 
 function copyText() {
@@ -184,7 +270,7 @@ function copyText() {
 
 async function toggleSleep() {
   await fetch(apiPath("sleep"), { method: "POST" });
-  refresh();
+  refresh(true);
 }
 
 async function runGuard(override) {
@@ -194,6 +280,8 @@ async function runGuard(override) {
     body: JSON.stringify({ override: override })
   });
   const d = await res.json();
+  voiceText = d.msg;
+  speakAuto(true);
   if (!override && confirm(d.msg + "\n\nTap OK only if you need a stamped NON-VERIFIED DEMO record.")) {
     runGuard(true);
   } else {
@@ -223,26 +311,7 @@ async function tapKey(k) {
   if (pin.length < 4) pin += k;
   drawPin();
   if (pin.length === 4) {
-    const res = await fetch(apiPath("unlock"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code: pin })
-    });
-    const d = await res.json();
-    if (d.unlocked) {
-      unlocked = true;
-      const b = document.getElementById("lockBtn");
-      b.textContent = "Lock 2: OPEN";
-      b.className = "px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-emerald-950 text-emerald-300 border border-emerald-700";
-      closePin();
-      refresh();
-    } else {
-      document.getElementById("pinMsg").textContent = d.voice;
-      voiceText = d.voice;
-      speakAuto(true);
-      pin = "";
-      drawPin();
-    }
+    await verifyCode(pin);
   }
 }
 
@@ -254,4 +323,4 @@ async function tapKey(k) {
   document.getElementById("pad").appendChild(b);
 });
 
-refresh();
+refresh(false);
