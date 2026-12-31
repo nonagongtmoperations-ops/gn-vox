@@ -8,7 +8,7 @@ export async function onRequest(context) {
       headers: { "Content-Type": "application/json" }
     });
 
-  const noiseRx = /ongoing call|spam protection disabled|sensitive notification content hidden|checking for new messages|whatsapp web|backup in progress|missed messages/i;
+  const noiseRx = /ongoing call|spam protection disabled|sensitive notification content hidden|checking for new messages|whatsapp web|backup in progress|missed messages|download complete|downloading|story uploading|uploading|sending video|sending photo|\.zip|\.apk|\d+(\.\d+)?\s*(mb|kb|gb)\b/i;
   const lockRx = /\b(lock|locked|log|look|lok|seal|sealed)\b|ലോക്ക്|ചാറ്റ് ലോക്ക്|लॉक/i;
 
   function istTimeNow() {
@@ -51,7 +51,7 @@ export async function onRequest(context) {
     const body = await request.json();
     const target = String(body.mode || "live").trim().toLowerCase();
     await env.DB.prepare("DELETE FROM truth_queue WHERE topic = ?").bind(target).run();
-    return json({ ok: true, voice: "Boss, all old records are cleared. Waiting for real incoming notifications." });
+    return json({ ok: true, voice: "Boss, all old and demo records are cleared. Waiting for real incoming messages." });
   }
 
   if (path === "/api/transcribe" && request.method === "POST") {
@@ -136,6 +136,30 @@ export async function onRequest(context) {
     }
 
     const lower = queryText.toLowerCase();
+
+    if (/\b(news|headlines|newspaper|today's news|todays news|വാർത്ത|समाचार)\b/.test(lower)) {
+      try {
+        const newsHost = ["news", "google", "com"].join(".");
+        const rssUrl = ["https:/", newsHost, "rss"].join("/") + "?hl=en-IN&gl=IN&ceid=IN:en";
+        const rssRes = await fetch(rssUrl);
+        const xml = await rssRes.text();
+        const titles = [...xml.matchAll(/<item>[\s\S]*?<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?<\/title>/g)]
+          .slice(0, 4)
+          .map((m) => m[1].replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").split(" - ")[0]);
+        if (titles.length > 0) {
+          return json({
+            action: "NONE",
+            mode,
+            voice: "Here are today's top news headlines, boss. First: " + titles.join(". Next: ") + "."
+          });
+        }
+      } catch (e) {}
+      return json({
+        action: "NONE",
+        mode,
+        voice: "Boss, I could not reach the live news feed right now. Please check your internet connection."
+      });
+    }
 
     const directNameMatch = queryText.match(/(?:your\s+name\s+is|call\s+you|name\s+you|change\s+(?:your\s+)?name\s+to|rename\s+(?:you\s+)?to|പേര്)\s+([a-zA-Z\u0D00-\u0D7F\u0900-\u097F]{2,20})/i);
     if (directNameMatch) {
@@ -443,7 +467,7 @@ export async function onRequest(context) {
     const isTrueEmergency = /emergency|hospital|accident|help me|need help|urgent|asap|right now|ambulance|police|danger/.test(lower);
     const isBusinessSerious = /payment|invoice|meeting|appointment|booking|quote|price|budget/.test(lower);
     const hasPhone = /(\+91)?[6-9]\d{9}/.test(text.replace(/\s+/g, ""));
-    const isSpam = /loan|casino|betting|lottery|win cash|free gift|otp|offer|promo/.test(lower);
+    const isSpam = /loan|casino|betting|lottery|win cash|free gift|otp|offer|promo|blocked call/.test(lower);
 
     let bucket = "CHANCE";
     let confidence = 20;
@@ -454,7 +478,7 @@ export async function onRequest(context) {
       bucket = "BLOCKED";
       confidence = 10;
       urgency = 5;
-      reason = "Spam pattern blocked";
+      reason = "Blocked by GN-VOX Shield";
     } else if (isSeriousChannel && (isTrueEmergency || (isFamily && isVagueCall) || (isFamily && burstCount >= 3))) {
       bucket = "VERIFIED";
       confidence = 98;
