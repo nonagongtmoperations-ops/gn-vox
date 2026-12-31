@@ -8,11 +8,34 @@ export async function onRequest(context) {
       headers: { "Content-Type": "application/json" }
     });
 
+  const noiseRx = /ongoing call|spam protection disabled|sensitive notification content hidden|checking for new messages|whatsapp web|backup in progress/i;
+  const lockRx = /\b(lock|log|look|lok|seal)\b|ലോക്ക്|ചാറ്റ് ലോക്ക്|लॉक/i;
+
+  async function ensureClientProfile(clientKey) {
+    const key = String(clientKey || "live").trim().toLowerCase();
+    await env.DB.prepare(
+      "CREATE TABLE IF NOT EXISTS client_settings (client_id TEXT PRIMARY KEY, aide_name TEXT DEFAULT 'Aide', pin_code TEXT NOT NULL)"
+    ).run();
+
+    let row = await env.DB.prepare(
+      "SELECT client_id, aide_name, pin_code FROM client_settings WHERE client_id = ?"
+    ).bind(key).first();
+
+    if (!row) {
+      const randomPin = String(Math.floor(1000 + Math.random() * 9000));
+      await env.DB.prepare(
+        "INSERT INTO client_settings (client_id, aide_name, pin_code) VALUES (?, 'Aide', ?)"
+      ).bind(key, randomPin).run();
+      row = { client_id: key, aide_name: "Aide", pin_code: randomPin };
+    }
+    return row;
+  }
+
   async function fetchItems(mode) {
     const { results } = await env.DB.prepare(
       "SELECT * FROM truth_queue WHERE topic = ? ORDER BY id DESC"
     ).bind(mode).all();
-    return results || [];
+    return (results || []).filter((r) => !noiseRx.test(r.title + " " + r.detail));
   }
 
   if (path === "/api/clear" && request.method === "POST") {
@@ -76,14 +99,17 @@ export async function onRequest(context) {
 
   if (path === "/api/unlock" && request.method === "POST") {
     const body = await request.json();
-    const row = await env.DB.prepare("SELECT habit_code FROM vault_state WHERE id = 1").first();
-    if (!row || String(body.code || "").trim() !== String(row.habit_code)) {
+    const mode = String(body.mode || "live");
+    const profile = await ensureClientProfile(mode);
+    const entered = String(body.code || "").trim();
+
+    if (entered !== String(profile.pin_code)) {
       return json({
         unlocked: false,
         voice: "Excuse me... who are you? Why are you using this user account? Private records remain sealed."
       }, 403);
     }
-    return json({ unlocked: true });
+    return json({ unlocked: true, aideName: profile.aide_name });
   }
 
   if (path === "/api/ask" && request.method === "POST") {
@@ -91,6 +117,7 @@ export async function onRequest(context) {
     const queryText = String(body.query || "").trim();
     const unlocked = Boolean(body.unlocked);
     const mode = String(body.mode || "live");
+    const profile = await ensureClientProfile(mode);
 
     if (!unlocked) {
       return json({
@@ -100,7 +127,32 @@ export async function onRequest(context) {
     }
 
     const lower = queryText.toLowerCase();
-    if (/\block\b|\bseal\b|ലോക്ക്|ചാറ്റ് ലോക്ക്|लॉक/.test(lower)) {
+
+    const nameMatch = queryText.match(/(?:your\s+name\s+is|call\s+you|name\s+you|പേര്)\s+([a-zA-Z\u0D00-\u0D7F\u0900-\u097F]{2,20})/i);
+    if (nameMatch) {
+      const chosenName = nameMatch[1].charAt(0).toUpperCase() + nameMatch[1].slice(1);
+      await env.DB.prepare("UPDATE client_settings SET aide_name = ? WHERE client_id = ?").bind(chosenName, profile.client_id).run();
+      return json({
+        action: "SET_NAME",
+        aideName: chosenName,
+        mode,
+        voice: "Name locked. I am " + chosenName + " now, boss. Just say Hey " + chosenName + " whenever you need me."
+      });
+    }
+
+    const newPinMatch = lower.match(/(?:set|change|new)\s*(?:my\s*)?(?:lock\s*)?(?:code|pin)\s*(?:to|is)?\s*(\d{4})/);
+    if (newPinMatch) {
+      const nextPin = newPinMatch[1];
+      await env.DB.prepare("UPDATE client_settings SET pin_code = ? WHERE client_id = ?").bind(nextPin, profile.client_id).run();
+      return json({
+        action: "SET_PIN",
+        pinCode: nextPin,
+        mode,
+        voice: "Personal lock code updated to " + nextPin.split("").join(" ") + ", boss."
+      });
+    }
+
+    if (lockRx.test(lower)) {
       return json({
         action: "LOCK_CHAT",
         voice: "Understood boss. Private records are now sealed."
@@ -139,23 +191,57 @@ export async function onRequest(context) {
         action,
         mode: nextMode,
         sleepShield,
-        voice: "Boss, there are zero real records in " + nextMode + " right now. Send a WhatsApp message or webhook to test live data."
+        voice: "Boss, this is " + profile.aide_name + ". There are zero real records in " + nextMode + " right now. Send a WhatsApp message or SMS to test live data."
       });
     }
 
-    const top = items[0];
     const verified = items.filter((i) => i.bucket === "VERIFIED");
     const review = items.filter((i) => i.bucket === "CHANCE");
     const blocked = items.filter((i) => i.bucket === "BLOCKED");
     const urgentFam = items.filter((i) => i.is_family === 1 || i.urgency_pct >= 80);
+    const top = verified[0] || items[0];
+
+    const pctMatch = lower.match(/\b(\d{1,3})\s*(?:%|percent)?/);
+    if (pctMatch) {
+      const targetPct = parseInt(pctMatch[1], 10);
+      const exactMatches = items.filter((i) => Math.abs(i.confidence_pct - targetPct) <= 5 || Math.abs(i.urgency_pct - targetPct) <= 5);
+      if (exactMatches.length > 0) {
+        const m = exactMatches[0];
+        return json({
+          action: "SHOW_TAB",
+          tab: m.bucket,
+          mode: nextMode,
+          sleepShield,
+          voice: "Boss, found " + exactMatches.length + " " + (exactMatches.length === 1 ? "record" : "records") + " around " + targetPct + " percent: " + m.title + " (" + m.detail + ") at " + m.confidence_pct + " percent confidence and " + m.urgency_pct + " percent urgency."
+        });
+      }
+      return json({
+        action,
+        mode: nextMode,
+        sleepShield,
+        voice: "Boss, there are zero records around " + targetPct + " percent in " + nextMode + " right now. Your highest record is " + top.title + " at " + top.confidence_pct + " percent."
+      });
+    }
+
+    if (/high|highest|top|max|most urgent|കൂടുതൽ|ഉയർന്ന|सबसे ज्यादा/.test(lower)) {
+      const sorted = [...items].sort((a, b) => (b.confidence_pct + b.urgency_pct) - (a.confidence_pct + a.urgency_pct));
+      const best = sorted[0];
+      return json({
+        action: "SHOW_TAB",
+        tab: best.bucket,
+        mode: nextMode,
+        sleepShield,
+        voice: "Boss, your highest record is " + best.title + " (" + best.detail + ") with " + best.confidence_pct + " percent confidence and " + best.urgency_pct + " percent urgency."
+      });
+    }
 
     if (env.AI) {
       try {
         const sysPrompt =
-          "You are GN-VOX, a loyal, truthful executive operations aide. " +
+          "You are " + profile.aide_name + ", a loyal, truthful personal operations aide inside GN-VOX. " +
           "RULE 1: Address the user respectfully as 'boss' (or 'ബോസ്' in Malayalam, 'बॉस' in Hindi). " +
           "RULE 2: Reply 100% in the SAME language as the user (English, Malayalam, or Hindi). Never reveal internal lock commands. " +
-          "RULE 3: ALWAYS cite the exact real names, message counts, confidence %, urgency %, and proof_receipt details from the LIVE D1 DATABASE below. Never give a generic answer without naming the specific record. Never invent data. Keep it crisp (2-3 spoken sentences). " +
+          "RULE 3: ALWAYS cite the exact real names, message counts, confidence %, urgency %, and proof_receipt details from the LIVE D1 DATABASE below. When confirming 'are you sure', cite " + top.title + " at " + top.confidence_pct + "% confidence and " + top.urgency_pct + "% urgency. Keep it crisp (2-3 spoken sentences). " +
           "LIVE D1 DATABASE (Sleep=" + (sleepShield ? "ON" : "OFF") + ", Mode=" + nextMode + "): " + JSON.stringify(items.slice(0, 6));
 
         const aiOut = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
@@ -173,25 +259,31 @@ export async function onRequest(context) {
     }
 
     let specificReply = "Yes boss, I am sure. " + top.title + " (" + top.detail + ") is locked at " + top.confidence_pct + " percent confidence and " + top.urgency_pct + " percent urgency, verified via " + top.proof_receipt + ".";
+    let targetTab = top.bucket;
+
     if (/block|spam/.test(lower)) {
+      targetTab = "BLOCKED";
       specificReply = blocked.length > 0
         ? ("Boss, you have " + blocked.length + " blocked " + (blocked.length === 1 ? "record" : "records") + ": " + blocked[0].title + " at " + blocked[0].confidence_pct + " percent (" + blocked[0].proof_receipt + ").")
         : ("Boss, there are zero blocked numbers in " + nextMode + " right now.");
-    } else if (/review|partial|chance|50|40/.test(lower)) {
+    } else if (/review|partial|chance/.test(lower)) {
+      targetTab = "CHANCE";
       specificReply = review.length > 0
         ? ("Boss, you have " + review.length + " partial " + (review.length === 1 ? "inquiry" : "inquiries") + " for review: " + review[0].title + " (" + review[0].detail + ") at " + review[0].confidence_pct + " percent confidence and " + review[0].urgency_pct + " percent urgency.")
         : ("Boss, there are zero partial inquiries waiting for review in " + nextMode + ".");
-    } else if (/family|urgent|amma|msg|message|home|mom|dad/.test(lower)) {
+    } else if (/family|urgent|amma|msg|message|whatsapp|home|mom|dad/.test(lower)) {
+      targetTab = "VERIFIED";
       specificReply = urgentFam.length > 0
         ? ("Yes boss, priority alert: " + urgentFam[0].title + " (" + urgentFam[0].detail + ") at " + urgentFam[0].urgency_pct + " percent urgency, verified by " + urgentFam[0].proof_receipt + ".")
-        : ("Boss, there are zero urgent family alerts in " + nextMode + " right now.");
+        : ("Boss, there are zero urgent WhatsApp or family alerts in " + nextMode + " right now.");
     } else if (/verified|lead/.test(lower)) {
+      targetTab = "VERIFIED";
       specificReply = verified.length > 0
         ? ("Boss, you have " + verified.length + " verified " + (verified.length === 1 ? "record" : "records") + ", led by " + verified[0].title + " at " + verified[0].confidence_pct + " percent confidence (" + verified[0].detail + ").")
         : ("Boss, there are zero verified records in " + nextMode + " right now.");
     }
 
-    return json({ action, mode: nextMode, sleepShield, voice: specificReply });
+    return json({ action: "SHOW_TAB", tab: targetTab, mode: nextMode, sleepShield, voice: specificReply });
   }
 
   if (path === "/api/webhook/notify" && request.method === "POST") {
@@ -201,6 +293,10 @@ export async function onRequest(context) {
     const text = String(body.text || "").trim();
     const appName = String(body.app || "WhatsApp").trim();
     const lower = (sender + " " + text).toLowerCase();
+
+    if (noiseRx.test(lower)) {
+      return json({ ok: true, ignored: "status_banner" });
+    }
 
     const existing = await env.DB.prepare(
       "SELECT id, title FROM truth_queue WHERE topic = ? AND title LIKE ? ORDER BY id DESC LIMIT 1"
@@ -265,6 +361,7 @@ export async function onRequest(context) {
   if (path === "/api/state" && request.method === "GET") {
     const unlocked = url.searchParams.get("unlocked") === "1";
     const mode = url.searchParams.get("mode") || "live";
+    const profile = await ensureClientProfile(mode);
     const st = await env.DB.prepare("SELECT sleep_shield FROM vault_state WHERE id = 1").first();
     const sleepShield = st ? st.sleep_shield === 1 : false;
 
@@ -284,7 +381,7 @@ export async function onRequest(context) {
       } else if (urgent) {
         voice = "Boss, priority attention needed: " + urgent.title + " at " + urgent.urgency_pct + " percent urgency. " + urgent.detail;
       } else if (filtered.length === 0) {
-        voice = greet + " Zero real records in " + mode + " right now. Ready for live notifications.";
+        voice = greet + " I am " + profile.aide_name + ". Zero real records in " + mode + " right now. Your personal lock code is " + profile.pin_code + ".";
       } else {
         const v = filtered.filter((i) => i.bucket === "VERIFIED").length;
         const c = filtered.filter((i) => i.bucket === "CHANCE").length;
@@ -293,7 +390,14 @@ export async function onRequest(context) {
       }
     }
 
-    return json({ unlocked, sleepShield, items: filtered, voice });
+    return json({
+      unlocked,
+      sleepShield,
+      aideName: profile.aide_name,
+      pinCode: unlocked ? profile.pin_code : null,
+      items: filtered,
+      voice
+    });
   }
 
   if (path === "/api/sleep" && request.method === "POST") {
