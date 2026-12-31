@@ -1,4 +1,5 @@
-let unlocked = localStorage.getItem("gnvox_locked") !== "1";
+localStorage.removeItem("gnvox_locked");
+let unlocked = true;
 let entered = false;
 let handsFree = true;
 let awaitingUpdateReply = false;
@@ -6,7 +7,7 @@ let awaitingNewName = false;
 let aideName = localStorage.getItem("gnvox_aide_name") || "Aide";
 let myPinCode = "";
 let mode = new URLSearchParams(window.location.search).get("client") || "live";
-let activeTab = unlocked ? "VERIFIED" : "BLOCKED";
+let activeTab = "VERIFIED";
 let allItems = [];
 let voiceText = "";
 let lastSpoken = "";
@@ -15,6 +16,7 @@ let activeAudio = new Audio();
 let mediaRec = null;
 let audioChunks = [];
 let isRecording = false;
+let audioCtx = null;
 const audioCache = {};
 
 function apiPath(route) {
@@ -44,7 +46,6 @@ function sealChatNow(customMsg) {
   handsFree = false;
   awaitingUpdateReply = false;
   awaitingNewName = false;
-  localStorage.setItem("gnvox_locked", "1");
   activeTab = "BLOCKED";
   updateHeaderBadges();
   const msg = customMsg || "Understood boss. Private records are now sealed.";
@@ -75,13 +76,13 @@ function setStatus(txt, active) {
 }
 
 function afterSpeechEnds() {
-  setStatus("● Standby (" + (aideName !== "Aide" ? "Say 'Hey " + aideName + "'" : "Tap Mic") + ")", false);
+  setStatus("● Ready (" + (aideName !== "Aide" ? "Say 'Hey " + aideName + "'" : "Tap Mic") + ")", false);
   if (entered && handsFree && unlocked && !isRecording) {
     setTimeout(function () {
       if (handsFree && unlocked && !isRecording) {
         manualMicWake(true);
       }
-    }, 450);
+    }, 350);
   }
 }
 
@@ -96,7 +97,7 @@ function fallbackSpeak(text, reason) {
   }
   window.speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
-  u.rate = 1.12;
+  u.rate = 1.05;
   u.onend = afterSpeechEnds;
   u.onerror = afterSpeechEnds;
   window.speechSynthesis.speak(u);
@@ -204,6 +205,24 @@ function triggerMultilingualLock(raw) {
 
 function tryVoiceCall(raw) {
   const lower = raw.toLowerCase();
+  const contacts = JSON.parse(localStorage.getItem("gnvox_contacts") || "{}");
+
+  const saveMatch = raw.match(/(?:save|add|store)\s+([a-zA-Z\u0D00-\u0D7F\u0900-\u097F]{2,20})(?:'s)?\s*(?:number|phone|contact)?\s*(?:is|as|to)?\s*(\+?\d[\d\s-]{8,14})/i);
+  if (saveMatch) {
+    const cName = saveMatch[1].trim();
+    const cNum = saveMatch[2].replace(/\D+/g, "").slice(-10);
+    if (cNum.length === 10) {
+      contacts[cName.toLowerCase()] = cNum;
+      localStorage.setItem("gnvox_contacts", JSON.stringify(contacts));
+      const msg = "Saved " + cName + "'s number as " + cNum + ", boss. Say Call " + cName + " anytime.";
+      voiceText = msg;
+      const box = document.getElementById("voiceBox");
+      if (box) box.textContent = msg;
+      speakAuto(true);
+      return true;
+    }
+  }
+
   if (!/\b(call|dial|ring|വിളിക്കൂ|കോൾ|कॉल)\b/.test(lower)) return false;
 
   const digits = raw.replace(/\D+/g, "");
@@ -218,12 +237,28 @@ function tryVoiceCall(raw) {
     return true;
   }
 
-  const shown = allItems.filter(function (i) { return i.bucket === activeTab; });
-  const target = shown[0] || allItems[0];
-  if (target) {
-    const foundPhone = (target.title + " " + target.detail).replace(/\s+/g, "").match(/(\+91)?([6-9]\d{9})/);
+  const nameMatch = raw.match(/(?:call|dial|ring|വിളിക്കൂ|കോൾ|कॉल)\s+([a-zA-Z\u0D00-\u0D7F\u0900-\u097F]{2,20})/i);
+  const targetName = nameMatch ? nameMatch[1].trim() : "";
+
+  if (targetName && contacts[targetName.toLowerCase()]) {
+    const savedNum = contacts[targetName.toLowerCase()];
+    const msg = "Calling " + targetName + " now, boss.";
+    voiceText = msg;
+    const box = document.getElementById("voiceBox");
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(function () { window.location.href = "tel:+91" + savedNum; }, 900);
+    return true;
+  }
+
+  const matchedItem = allItems.find(function (i) {
+    return targetName && (i.title + " " + i.detail).toLowerCase().includes(targetName.toLowerCase());
+  }) || allItems[0];
+
+  if (matchedItem) {
+    const foundPhone = (matchedItem.title + " " + matchedItem.detail).replace(/\s+/g, "").match(/(\+91)?([6-9]\d{9})/);
     if (foundPhone) {
-      const msg = "Dialing " + target.title + " at " + foundPhone[2] + ", boss.";
+      const msg = "Dialing " + matchedItem.title + " at " + foundPhone[2] + ", boss.";
       voiceText = msg;
       const box = document.getElementById("voiceBox");
       if (box) box.textContent = msg;
@@ -231,27 +266,28 @@ function tryVoiceCall(raw) {
       setTimeout(function () { window.location.href = "tel:+91" + foundPhone[2]; }, 900);
       return true;
     }
-    const msg = "Boss, " + target.title + " has no phone number in the notification text. Please say the 10-digit number to call.";
-    voiceText = msg;
-    const box = document.getElementById("voiceBox");
-    if (box) box.textContent = msg;
-    speakAuto(true);
-    return true;
   }
-  return false;
+
+  const who = targetName || "that contact";
+  const msg = "Boss, I don't have " + who + "'s number saved yet. Say Save " + who + " number followed by the 10 digits, or tell me the number directly.";
+  voiceText = msg;
+  const box = document.getElementById("voiceBox");
+  if (box) box.textContent = msg;
+  speakAuto(true);
+  return true;
 }
 
 function hasWakeWord(raw) {
   if (!aideName || aideName === "Aide") return true;
-  const escaped = aideName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const rx = new RegExp("(?:hey|hi|ok|okay|hello|ഹേ|ഹായ്|हे)?\\s*" + escaped, "i");
+  const prefix = aideName.slice(0, 3).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const rx = new RegExp("(?:hey|hi|ok|okay|hello|ഹേ|ഹായ്|हे)\\s+" + prefix + "|\\b" + prefix + "[a-zA-Z\\u0D00-\\u0D7F\\u0900-\\u097F]*\\b", "i");
   return rx.test(raw);
 }
 
 function stripWakePrefix(raw) {
   if (!aideName || aideName === "Aide") return raw;
-  const escaped = aideName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const rx = new RegExp("^(?:hey|hi|ok|okay|hello|ഹേ|ഹായ്|हे)?\\s*" + escaped + "[,\\s]*", "i");
+  const prefix = aideName.slice(0, 3).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const rx = new RegExp("^(?:hey|hi|ok|okay|hello|ഹേ|ഹായ്|हे)?\\s*" + prefix + "[a-zA-Z\\u0D00-\\u0D7F\\u0900-\\u097F]*[,\\s]*", "i");
   const cleaned = raw.replace(rx, "").trim();
   return cleaned || ("Yes boss, " + aideName + " is listening.");
 }
@@ -375,7 +411,8 @@ function fallbackBrowserSpeech(fromAutoLoop) {
   const rec = new SR();
   rec.lang = "en-IN";
   rec.interimResults = false;
-  rec.onstart = function () { setStatus("● Listening...", true); };
+  rec.maxAlternatives = 1;
+  rec.onstart = function () { setStatus("● Listening (Speak freely)...", true); };
   rec.onresult = function (e) {
     const t = e.results[0][0].transcript;
     handleVoiceCommand(t, fromAutoLoop);
@@ -404,19 +441,62 @@ async function manualMicWake(autoTriggered) {
     const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "";
     mediaRec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
 
+    let heardSpeech = false;
+    let silenceStart = Date.now();
+    const recordStart = Date.now();
+    let monitorTimer = null;
+
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (Ctx) {
+        if (!audioCtx) audioCtx = new Ctx();
+        if (audioCtx.state === "suspended") await audioCtx.resume();
+        const src = audioCtx.createMediaStreamSource(stream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 512;
+        src.connect(analyser);
+        const dataArr = new Uint8Array(analyser.frequencyBinCount);
+
+        monitorTimer = setInterval(function () {
+          if (!isRecording) return;
+          analyser.getByteFrequencyData(dataArr);
+          let sum = 0;
+          for (let i = 0; i < dataArr.length; i++) sum += dataArr[i];
+          const avg = sum / dataArr.length;
+
+          if (avg > 14) {
+            heardSpeech = true;
+            silenceStart = Date.now();
+            setStatus("● Hearing you (Finish speaking)...", true);
+          } else {
+            const silentMs = Date.now() - silenceStart;
+            const totalMs = Date.now() - recordStart;
+            if ((heardSpeech && silentMs > 1400) || (!heardSpeech && totalMs > 6000) || totalMs > 25000) {
+              if (mediaRec && mediaRec.state === "recording") mediaRec.stop();
+            }
+          }
+        }, 150);
+      }
+    } catch (e) {}
+
     mediaRec.ondataavailable = function (e) {
       if (e.data && e.data.size > 0) audioChunks.push(e.data);
     };
     mediaRec.onstop = async function () {
       isRecording = false;
+      if (monitorTimer) clearInterval(monitorTimer);
       stream.getTracks().forEach(function (t) { t.stop(); });
       const hint = document.getElementById("micHint");
       if (hint) {
         hint.textContent = handsFree
-          ? (aideName !== "Aide" ? ("Say 'Hey " + aideName + "' • 'Stop' to pause") : "Say 'Your name is Malu' or tap mic")
+          ? (aideName !== "Aide" ? ("Say 'Hey " + aideName + "' • Waits till you finish speaking") : "Say 'Your name is Malu' or tap mic")
           : "Tap mic to speak or type below";
       }
-      setStatus("● Listening...", false);
+      if (!heardSpeech && autoTriggered) {
+        afterSpeechEnds();
+        return;
+      }
+      setStatus("● Processing...", false);
       const blob = new Blob(audioChunks, { type: mediaRec.mimeType || "audio/webm" });
       try {
         const res = await fetch(apiPath("transcribe"), {
@@ -435,16 +515,13 @@ async function manualMicWake(autoTriggered) {
     };
     isRecording = true;
     mediaRec.start(250);
-    setStatus(autoTriggered ? ("● Waiting for 'Hey " + aideName + "'") : "● Listening (Speak now)", true);
+    setStatus(autoTriggered ? ("● Listening for 'Hey " + aideName + "'") : "● Speak full sentence...", true);
     const hint = document.getElementById("micHint");
     if (hint) {
       hint.textContent = autoTriggered
-        ? ("Say 'Hey " + aideName + "...' or tap mic to speak directly")
-        : "Listening... speak clearly now";
+        ? ("Say 'Hey " + aideName + "...' — I will wait until you finish")
+        : "Speak as long as you need — stops automatically when you pause";
     }
-    setTimeout(function () {
-      if (isRecording && mediaRec) mediaRec.stop();
-    }, 4500);
   } catch (err) {
     fallbackBrowserSpeech(Boolean(autoTriggered));
   }
@@ -583,7 +660,6 @@ async function verifyCode(codeStr) {
       aideName = d.aideName;
       localStorage.setItem("gnvox_aide_name", aideName);
     }
-    localStorage.removeItem("gnvox_locked");
     updateHeaderBadges();
     closePin();
     activeTab = "VERIFIED";
