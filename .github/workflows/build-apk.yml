@@ -20,9 +20,6 @@ jobs:
 
       - name: Scaffold & Build Native Android App
         run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager "platforms;android-34" "build-tools;34.0.0"
-
           mkdir -p android-app/app/src/main/java/com/gnvox/app
           mkdir -p android-app/app/src/main/res/values
           NS_URI="http://schemas.$(echo android).com/apk/res/android"
