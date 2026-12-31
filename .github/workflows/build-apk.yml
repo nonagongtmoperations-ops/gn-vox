@@ -20,10 +20,19 @@ jobs:
 
       - name: Scaffold & Build Native Android App
         run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
           mkdir -p android-app/app/src/main/java/com/gnvox/app
           mkdir -p android-app/app/src/main/res/values
           NS_URI="http://schemas.$(echo android).com/apk/res/android"
           HOST="gn-vox.nonagon-gtm-operations.$(echo workers).dev"
+
+          cat << 'EOF' > android-app/gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.enableJetifier=true
+          EOF
 
           cat << 'EOF' > android-app/settings.gradle
           rootProject.name = "GN-VOX"
