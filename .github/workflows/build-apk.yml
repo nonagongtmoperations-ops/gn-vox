@@ -27,6 +27,8 @@ jobs:
 
           os.makedirs("android-app/app/src/main/java/com/gnvox/app", exist_ok=True)
           os.makedirs("android-app/app/src/main/res/values", exist_ok=True)
+          os.makedirs("android-app/app/src/main/res/drawable", exist_ok=True)
+          os.makedirs("android-app/app/src/main/res/mipmap-anydpi-v26", exist_ok=True)
 
           ns = "http://schemas." + "android.com" + "/apk/res/android"
           host = "gn-vox.nonagon-gtm-operations." + "workers.dev"
@@ -52,8 +54,8 @@ jobs:
                   applicationId "com.gnvox.app"
                   minSdk 24
                   targetSdk 34
-                  versionCode 6
-                  versionName "1.5"
+                  versionCode 8
+                  versionName "1.7"
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -73,20 +75,39 @@ jobs:
               </style>
           </resources>
           """,
+              "android-app/app/src/main/res/drawable/ic_launcher_bg.xml": f"""<?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="{ns}" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#0D0D0D" android:pathData="M0,0h108v108h-108z" />
+              <path android:strokeColor="#F59E0B" android:strokeWidth="2.5" android:fillColor="#171717" android:pathData="M54,14 A40,40 0 1,1 53.9,14 Z" />
+          </vector>
+          """,
+              "android-app/app/src/main/res/drawable/ic_launcher_fg.xml": f"""<?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="{ns}" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#F59E0B" android:pathData="M36,46 h4 v16 h-4 z M44,38 h4 v32 h-4 z M52,32 h4 v44 h-4 z M60,38 h4 v32 h-4 z M68,46 h4 v16 h-4 z" />
+          </vector>
+          """,
+              "android-app/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml": f"""<?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="{ns}">
+              <background android:drawable="@drawable/ic_launcher_bg" />
+              <foreground android:drawable="@drawable/ic_launcher_fg" />
+          </adaptive-icon>
+          """,
               "android-app/app/src/main/AndroidManifest.xml": f"""<?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="{ns}">
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.RECORD_AUDIO" />
               <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
               <uses-permission android:name="android.permission.CALL_PHONE" />
+              <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
               <queries>
                   <package android:name="com.instagram.android" />
                   <package android:name="com.whatsapp" />
                   <package android:name="com.google.android.gm" />
                   <package android:name="org.telegram.messenger" />
                   <package android:name="com.truecaller" />
+                  <package android:name="com.spotify.music" />
               </queries>
-              <application android:label="GN-VOX" android:theme="@style/AppTheme" android:usesCleartextTraffic="true">
+              <application android:icon="@mipmap/ic_launcher" android:label="GN-VOX" android:theme="@style/AppTheme" android:usesCleartextTraffic="true">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
@@ -107,6 +128,7 @@ jobs:
           import android.content.Intent
           import android.content.pm.PackageManager
           import android.os.Bundle
+          import android.provider.AlarmClock
           import android.provider.Settings
           import android.speech.RecognitionListener
           import android.speech.RecognizerIntent
@@ -131,6 +153,27 @@ jobs:
                   fun setVipList(csv: String) {{
                       getSharedPreferences("gnvox_prefs", Context.MODE_PRIVATE)
                           .edit().putString("vip_list", csv).apply()
+                  }}
+
+                  @JavascriptInterface
+                  fun setAutoCallbackList(csv: String) {{
+                      getSharedPreferences("gnvox_prefs", Context.MODE_PRIVATE)
+                          .edit().putString("autocallback_list", csv).apply()
+                  }}
+
+                  @JavascriptInterface
+                  fun setAlarm(hour: Int, minute: Int, label: String) {{
+                      runOnUiThread {{
+                          try {{
+                              val i = Intent(AlarmClock.ACTION_SET_ALARM).apply {{
+                                  putExtra(AlarmClock.EXTRA_HOUR, hour)
+                                  putExtra(AlarmClock.EXTRA_MINUTES, minute)
+                                  putExtra(AlarmClock.EXTRA_MESSAGE, label)
+                                  putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                              }}
+                              startActivity(i)
+                          }} catch (_: Exception) {{}}
+                      }}
                   }}
 
                   @JavascriptInterface
@@ -215,7 +258,7 @@ jobs:
                               return true
                           }}
                           val h = uri.host ?: ""
-                          if (h.contains("wa.me") || h.contains("whatsapp.com")) {{
+                          if (h.contains("wa.me") || h.contains("whatsapp.com") || h.contains("spotify.com")) {{
                               startActivity(Intent(Intent.ACTION_VIEW, uri))
                               return true
                           }}
@@ -231,10 +274,15 @@ jobs:
           }}
           """,
               "android-app/app/src/main/java/com/gnvox/app/VoxNotificationListener.kt": f"""package com.gnvox.app
+          import android.Manifest
           import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.net.Uri
           import android.service.notification.NotificationListenerService
           import android.service.notification.StatusBarNotification
           import android.speech.tts.TextToSpeech
+          import androidx.core.content.ContextCompat
           import org.json.JSONObject
           import java.net.HttpURLConnection
           import java.net.URL
@@ -288,6 +336,21 @@ jobs:
                       val spokenSender = sender.replace("Amma", "Umma", ignoreCase = true)
                       val prefix = if (isEmergency) "Boss, emergency alert!" else "Boss, message from $spokenSender."
                       tts?.speak("$prefix $spokenSender says: $text", TextToSpeech.QUEUE_ADD, null, "gnvox_alert")
+                  }}
+
+                  if (pkg.contains("dialer") || pkg.contains("telecom") || lower.contains("incoming call") || lower.contains("missed call")) {{
+                      val cbCsv = prefs.getString("autocallback_list", "") ?: ""
+                      cbCsv.split(",").forEach {{ pair ->
+                          val parts = pair.split(":")
+                          if (parts.size == 2 && parts[0].isNotBlank() && parts[1].length == 10 && sender.lowercase().contains(parts[0])) {{
+                              if (ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) {{
+                                  val callIntent = Intent(Intent.ACTION_CALL, Uri.parse("tel:+91" + parts[1])).apply {{
+                                      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                  }}
+                                  startActivity(callIntent)
+                              }}
+                          }}
+                      }}
                   }}
 
                   val appLabel = when {{
