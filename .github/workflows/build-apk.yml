@@ -30,7 +30,7 @@ jobs:
           os.makedirs("android-app/app/src/main/java/com/gnvox/app", exist_ok=True)
           os.makedirs("android-app/app/src/main/res/values", exist_ok=True)
 
-          ns = "http://schemas." + "android.com"
+          ns = "http://schemas." + "android.com" + "/apk/res/android"
           host = "gn-vox.nonagon-gtm-operations." + "workers.dev"
 
           files = {
