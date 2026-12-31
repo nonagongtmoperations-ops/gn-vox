@@ -1,280 +1,402 @@
-export async function onRequest(context) {
-  const { request, env } = context;
-  const url = new URL(request.url);
-  const path = url.pathname;
-  const json = (data, status = 200) =>
-    new Response(JSON.stringify(data), {
-      status,
-      headers: { "Content-Type": "application/json" }
-    });
+let unlocked = false;
+let entered = false;
+let mode = new URLSearchParams(window.location.search).get("client") || "clinic";
+let voiceText = "";
+let lastSpoken = "";
+let pin = "";
+let activeAudio = null;
+let rec = null;
+let isSpeaking = false;
+const audioCache = {};
 
-  function getPresetItems(mode) {
-    const presets = {
-      clinic: [
-        { id: 101, bucket: "VERIFIED", confidence_pct: 97, title: "Verified Patient: Dr. Arun Menon", detail: "+91-98471XXXXX | Dental Implant Consultation | 4:30 PM", proof_receipt: "Receipt #CL-401 | OTP + Calendar Slot Confirmed", urgency_pct: 65, is_family: 0 },
-        { id: 102, bucket: "CHANCE", confidence_pct: 52, title: "Partial Inquiry: Sneha Thomas", detail: "+91-94470XXXXX | Valid number, missing treatment slot", proof_receipt: "Receipt #CL-402 | Carrier Active, Slot Empty", urgency_pct: 50, is_family: 0 },
-        { id: 103, bucket: "BLOCKED", confidence_pct: 11, title: "Blocked Spam: +91-90000XXXXX", detail: "Disconnected VoIP number | Auto-rejected", proof_receipt: "Receipt #CL-403 | Telecom Spam Registry Hit", urgency_pct: 10, is_family: 0 }
-      ],
-      realestate: [
-        { id: 201, bucket: "VERIFIED", confidence_pct: 96, title: "Verified Site Visit: Rajesh Nair", detail: "+91-98952XXXXX | 3BHK Villa Kakkanad | Budget 1.2 Cr", proof_receipt: "Receipt #RE-801 | Verified Phone + Budget Qualified", urgency_pct: 70, is_family: 0 },
-        { id: 202, bucket: "CHANCE", confidence_pct: 54, title: "Partial Lead: Fathima Beevi", detail: "+91-97461XXXXX | Asked 'Call me' regarding plot price", proof_receipt: "Receipt #RE-802 | 50% Urgent: Single vague call request", urgency_pct: 50, is_family: 0 },
-        { id: 203, bucket: "BLOCKED", confidence_pct: 14, title: "Blocked Broker Spam: +91-80000XXXXX", detail: "Repeated promotional blast | Blocked automatically", proof_receipt: "Receipt #RE-803 | Known Ad-Blast Number", urgency_pct: 10, is_family: 0 }
-      ],
-      education: [
-        { id: 301, bucket: "VERIFIED", confidence_pct: 98, title: "Verified Student: Amal Krishnan", detail: "+91-94960XXXXX | UK MSc Data Science | IELTS 7.0 Ready", proof_receipt: "Receipt #ED-501 | Verified Phone + Academic Profile", urgency_pct: 68, is_family: 0 },
-        { id: 302, bucket: "CHANCE", confidence_pct: 50, title: "Partial Inquiry: Divya Menon", detail: "+91-95670XXXXX | Messaged 'Are you free?' for Germany intake", proof_receipt: "Receipt #ED-502 | 50% Urgent: Single inquiry ping", urgency_pct: 50, is_family: 0 },
-        { id: 303, bucket: "BLOCKED", confidence_pct: 12, title: "Blocked Fake Lead: +91-11111XXXXX", detail: "Invalid 10-digit sequence | Rejected before counselor call", proof_receipt: "Receipt #ED-503 | Failed Carrier Validation", urgency_pct: 10, is_family: 0 }
-      ]
-    };
-    return presets[mode] || null;
-  }
-
-  async function fetchItems(mode) {
-    const preset = getPresetItems(mode);
-    if (preset) return preset;
-    const { results } = await env.DB.prepare("SELECT * FROM truth_queue WHERE topic = ? ORDER BY id DESC").bind(mode).all();
-    return results;
-  }
-
-  if (path === "/api/tts" && request.method === "POST") {
-    const body = await request.json();
-    const text = String(body.text || "").trim();
-    if (!env.ELEVENLABS_API_KEY) {
-      return json({ fallback: true, reason: "Missing ELEVENLABS_API_KEY" }, 400);
-    }
-    const voiceId = "TX3LPaxmHKxFdv7VOQHJ";
-    const apiHost = ["api", "elevenlabs", "io"].join(".");
-    const base = ["https:/", apiHost, "v1", "text-to-speech", voiceId, "stream"].join("/");
-    const ttsUrl = base + "?optimize_streaming_latency=3&output_format=mp3_22050_32";
-
-    const elRes = await fetch(ttsUrl, {
-      method: "POST",
-      headers: {
-        "xi-api-key": env.ELEVENLABS_API_KEY,
-        "Content-Type": "application/json",
-        "Accept": "audio/mpeg"
-      },
-      body: JSON.stringify({
-        text: text,
-        model_id: "eleven_multilingual_v2",
-        voice_settings: { stability: 0.55, similarity_boost: 0.80 }
-      })
-    });
-
-    if (!elRes.ok) {
-      const errTxt = await elRes.text();
-      return json({ fallback: true, reason: "EL " + elRes.status + ": " + errTxt.slice(0, 60) }, 502);
-    }
-    return new Response(elRes.body, {
-      status: 200,
-      headers: { "Content-Type": "audio/mpeg", "Cache-Control": "no-store" }
-    });
-  }
-
-  if (path === "/api/unlock" && request.method === "POST") {
-    const body = await request.json();
-    const row = await env.DB.prepare("SELECT habit_code FROM vault_state WHERE id = 1").first();
-    if (!row || String(body.code || "").trim() !== String(row.habit_code)) {
-      return json({
-        unlocked: false,
-        voice: "Excuse me... who are you? Why are you using this user account? Lock 2 failed, private records remain sealed."
-      }, 403);
-    }
-    return json({ unlocked: true });
-  }
-
-  if (path === "/api/ask" && request.method === "POST") {
-    const body = await request.json();
-    const queryText = String(body.query || "").trim();
-    const unlocked = Boolean(body.unlocked);
-    const mode = String(body.mode || "clinic");
-
-    if (!unlocked) {
-      return json({
-        action: "LOCKED",
-        voice: "Excuse me... who are you? Why are you using this user account? Please speak or enter your 4-digit Lock 2 code first."
-      });
-    }
-
-    const lower = queryText.toLowerCase();
-    let action = "NONE";
-    let nextMode = mode;
-
-    if (/sleep on|turn on sleep|enable sleep|ഉറങ്ങാൻ|സ്ലീപ് ഓൺ|सोने जा|स्लीप ऑन/.test(lower)) {
-      await env.DB.prepare("UPDATE vault_state SET sleep_shield = 1 WHERE id = 1").run();
-      action = "SLEEP_ON";
-    } else if (/sleep off|turn off sleep|wake up|disable sleep|സ്ലീപ് ഓഫ്|ഉണരുക|स्लीप ऑफ|जाग/.test(lower)) {
-      await env.DB.prepare("UPDATE vault_state SET sleep_shield = 0 WHERE id = 1").run();
-      action = "SLEEP_OFF";
-    } else if (/clinic|hospital|doctor|ക്ലിനിക്ക്|क्लिनिक/.test(lower)) {
-      nextMode = "clinic";
-      action = "MODE";
-    } else if (/real estate|realty|property|റിയൽ എസ്റ്റേറ്റ്|प्रॉपर्टी/.test(lower)) {
-      nextMode = "realestate";
-      action = "MODE";
-    } else if (/education|student|edu|വിദ്യാഭ്യാസം|एजुकेशन/.test(lower)) {
-      nextMode = "education";
-      action = "MODE";
-    } else if (/live|client|ലൈവ്|लाइव/.test(lower)) {
-      nextMode = "live";
-      action = "MODE";
-    }
-
-    const items = await fetchItems(nextMode);
-    const st = await env.DB.prepare("SELECT sleep_shield FROM vault_state WHERE id = 1").first();
-    const sleepShield = st ? st.sleep_shield === 1 : false;
-
-    if (env.AI) {
-      const sysPrompt =
-        "You are GN-VOX, a loyal, truthful executive operations aide. " +
-        "CRITICAL RULE 1: Detect the user's language (English, Malayalam, or Hindi) and reply 100% in that SAME language. " +
-        "CRITICAL RULE 2: Adapt your tone naturally to the situation—do NOT repeat a fixed script or say 'Hey boss' mechanically every time. If there is an urgent family/VIP message, speak seriously and state the exact sender name, message count, and urgency %. If asked about blocked numbers or partial leads, state the exact counts and names from the live database below. Never invent or exaggerate any record not listed in the database. Keep your answer crisp (2-3 short spoken sentences) so it sounds great read aloud. " +
-        "LIVE DATABASE STATE (Sleep Shield=" + (sleepShield ? "ON" : "OFF") + ", Mode=" + nextMode + "): " + JSON.stringify(items);
-
-      const aiOut = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
-        messages: [
-          { role: "system", content: sysPrompt },
-          { role: "user", content: queryText }
-        ]
-      });
-
-      return json({
-        action,
-        mode: nextMode,
-        sleepShield,
-        voice: String(aiOut.response || "").trim()
-      });
-    }
-
-    const blocked = items.filter((i) => i.bucket === "BLOCKED");
-    const urgentFam = items.filter((i) => i.is_family === 1 || i.urgency_pct >= 80);
-    let fallbackReply = "I checked your " + nextMode + " records. You have " + blocked.length + " blocked numbers and " + urgentFam.length + " high-urgency items.";
-    if (urgentFam.length > 0) {
-      fallbackReply = "Priority alert: " + urgentFam[0].title + " at " + urgentFam[0].urgency_pct + " percent urgency.";
-    }
-    return json({ action, mode: nextMode, sleepShield, voice: fallbackReply });
-  }
-
-  if (path === "/api/webhook/notify" && request.method === "POST") {
-    const body = await request.json();
-    const client = String(body.client || "live").trim().toLowerCase();
-    const sender = String(body.sender || "Unknown Contact").trim();
-    const text = String(body.text || "").trim();
-    const appName = String(body.app || "WhatsApp").trim();
-    const lower = (sender + " " + text).toLowerCase();
-
-    const recent = await env.DB.prepare(
-      "SELECT COUNT(*) as cnt FROM truth_queue WHERE topic = ? AND title LIKE ?"
-    ).bind(client, "%" + sender + "%").first();
-    const burstCount = (recent ? recent.cnt : 0) + 1;
-
-    const isFamily = /daughter|mom|dad|wife|husband|home|amma|achan/.test(lower) ? 1 : 0;
-    const isVagueCall = /call me|are you free|need to talk|talk to you/.test(lower);
-    const isEmergency = /urgent|emergency|hospital|accident|help|asap|right now/.test(lower);
-    const hasPhone = /(\+91)?[6-9]\d{9}/.test(text.replace(/\s+/g, ""));
-    const isSpam = /loan|casino|betting|lottery|win cash|free gift|otp/.test(lower);
-
-    let bucket = "CHANCE";
-    let confidence = 54;
-    let urgency = 45;
-    let reason = "Single incoming message";
-
-    if (isSpam) {
-      bucket = "BLOCKED";
-      confidence = 12;
-      urgency = 10;
-      reason = "Spam keyword pattern blocked";
-    } else if (isEmergency || burstCount >= 3 || (isFamily && isVagueCall)) {
-      bucket = "VERIFIED";
-      confidence = 96;
-      urgency = 88;
-      reason = burstCount >= 3 ? ("Burst alert: " + burstCount + " messages from " + sender) : "High-priority VIP / urgent trigger";
-    } else if (isVagueCall) {
-      bucket = "CHANCE";
-      confidence = 55;
-      urgency = 50;
-      reason = "50% Urgent: Single vague call request";
-    } else if (hasPhone && text.length >= 8) {
-      bucket = "VERIFIED";
-      confidence = 95;
-      urgency = 65;
-      reason = "Verified +91 mobile & inquiry details";
-    }
-
-    await env.DB.prepare(
-      "INSERT INTO truth_queue (topic, bucket, confidence_pct, title, detail, proof_receipt, urgency_pct, is_family) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-    ).bind(
-      client,
-      bucket,
-      confidence,
-      appName + ": " + sender + (burstCount > 1 ? " (" + burstCount + "x)" : ""),
-      text.slice(0, 120) || "Incoming message",
-      "Source: " + appName + " | " + reason,
-      urgency,
-      isFamily
-    ).run();
-
-    return json({ ok: true, bucket, confidence_pct: confidence, urgency_pct: urgency, burstCount });
-  }
-
-  if (path === "/api/state" && request.method === "GET") {
-    const unlocked = url.searchParams.get("unlocked") === "1";
-    const mode = url.searchParams.get("mode") || "clinic";
-    const st = await env.DB.prepare("SELECT sleep_shield FROM vault_state WHERE id = 1").first();
-    const sleepShield = st ? st.sleep_shield === 1 : false;
-
-    let items = await fetchItems(mode);
-    if (!unlocked) {
-      items = items.filter((i) => i.bucket === "BLOCKED");
-    }
-    const filtered = sleepShield ? items.filter((i) => i.urgency_pct >= 85) : items;
-
-    let voice = "Excuse me... who are you? Why are you using this user account? Please speak or enter your Lock 2 code.";
-    if (unlocked) {
-      const urgent = filtered.find((i) => i.urgency_pct >= 85 || i.is_family === 1);
-      if (sleepShield && filtered.length === 0) {
-        voice = "Sleep shield is active. Everything is quiet and no alerts crossed 85 percent urgency.";
-      } else if (urgent) {
-        voice = "Priority attention needed: " + urgent.title + " at " + urgent.urgency_pct + " percent urgency. " + urgent.detail;
-      } else {
-        const v = filtered.filter((i) => i.bucket === "VERIFIED").length;
-        const c = filtered.filter((i) => i.bucket === "CHANCE").length;
-        const b = filtered.filter((i) => i.bucket === "BLOCKED").length;
-        voice = "All systems calm. You have " + v + " verified leads, " + c + " partial inquiries, and " + b + " spam numbers blocked. Ask me anything in English, Malayalam, or Hindi.";
-      }
-    }
-
-    return json({ unlocked, sleepShield, items: filtered, voice });
-  }
-
-  if (path === "/api/sleep" && request.method === "POST") {
-    await env.DB.prepare("UPDATE vault_state SET sleep_shield = CASE WHEN sleep_shield = 1 THEN 0 ELSE 1 END WHERE id = 1").run();
-    return json({ ok: true });
-  }
-
-  if (path === "/api/guard" && request.method === "POST") {
-    const body = await request.json();
-    if (body.override) {
-      return json({
-        tag: "NON-VERIFIED // DEMO ONLY",
-        msg: "Stamped as NON-VERIFIED DEMO DATA. Remember: fake claims lower your trust value."
-      });
-    }
-    return json({
-      tag: "BLOCKED BY REPUTATION GUARD",
-      msg: "Sorry, I cannot generate fake product data. It destroys people's trust in you."
-    });
-  }
-
-  return json({ error: "Not found" }, 404);
+function apiPath(route) {
+  return ["", "api", route].join("/");
 }
 
-export default {
-  async fetch(request, env, ctx) {
-    const url = new URL(request.url);
-    if (url.pathname.startsWith("/api/")) {
-      return onRequest({ request, env, ctx });
-    }
-    return env.ASSETS.fetch(request);
+function setBadge(txt) {
+  const b = document.getElementById("voiceBadge");
+  if (b) b.textContent = txt;
+}
+
+function resumeMic() {
+  isSpeaking = false;
+  if (!entered || !rec) return;
+  setBadge("🎤 TAP OR SPEAK...");
+  try { rec.start(); } catch (err) {}
+}
+
+function pauseMic() {
+  isSpeaking = true;
+  if (!rec) return;
+  try { rec.stop(); } catch (err) {}
+}
+
+function fallbackSpeak(text, reason) {
+  if (reason) setBadge("⚠ " + reason);
+  if (!("speechSynthesis" in window) || !text) return resumeMic();
+  pauseMic();
+  window.speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.rate = 1.15;
+  u.onend = function () { resumeMic(); };
+  u.onerror = function () { resumeMic(); };
+  window.speechSynthesis.speak(u);
+}
+
+function playBlobUrl(audioUrl) {
+  pauseMic();
+  activeAudio = new Audio(audioUrl);
+  setBadge("🔊 SPEAKING...");
+  activeAudio.onended = function () { resumeMic(); };
+  activeAudio.onerror = function () { resumeMic(); };
+  activeAudio.play().catch(function () {
+    lastSpoken = "";
+    resumeMic();
+  });
+}
+
+async function speakAuto(force) {
+  if (!entered || !voiceText) return;
+  if (!force && voiceText === lastSpoken) return;
+  lastSpoken = voiceText;
+
+  if (activeAudio) {
+    activeAudio.pause();
+    activeAudio = null;
   }
-};
+
+  if (audioCache[voiceText]) {
+    return playBlobUrl(audioCache[voiceText]);
+  }
+
+  setBadge("⏳ THINKING...");
+
+  try {
+    const res = await fetch(apiPath("tts"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: voiceText })
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(function () { return {}; });
+      return fallbackSpeak(voiceText, errData.reason || ("HTTP " + res.status));
+    }
+    const blob = await res.blob();
+    const audioUrl = URL.createObjectURL(blob);
+    audioCache[voiceText] = audioUrl;
+    playBlobUrl(audioUrl);
+  } catch (e) {
+    fallbackSpeak(voiceText, "Network Error");
+  }
+}
+
+function extractPinFromSpeech(raw) {
+  const wordMap = {
+    zero: "0", oh: "0", o: "0",
+    one: "1", won: "1",
+    two: "2", to: "2", too: "2",
+    three: "3", tree: "3",
+    four: "4", for: "4",
+    five: "5",
+    six: "6",
+    seven: "7",
+    eight: "8", ate: "8",
+    nine: "9",
+    twenty: "2", eighty: "80"
+  };
+  let s = raw.toLowerCase().replace(/[^a-z0-9\s]/g, " ");
+  s = s.replace(/\b(zero|oh|o|one|won|two|to|too|three|tree|four|for|five|six|seven|eight|ate|nine|twenty|eighty)\b/g, function (w) {
+    return wordMap[w];
+  });
+  const digitsOnly = s.replace(/\D+/g, "");
+  const m = digitsOnly.match(/(\d{4})/);
+  return m ? m[1] : null;
+}
+
+async function handleVoiceCommand(spoken) {
+  const text = spoken.trim();
+  if (!text) return;
+  setBadge("🎤 \"" + text.slice(0, 20) + "\"");
+
+  const detectedPin = extractPinFromSpeech(text);
+  if (detectedPin && !unlocked) {
+    await verifyCode(detectedPin);
+    return;
+  }
+
+  setBadge("🧠 CHECKING...");
+  try {
+    const res = await fetch(apiPath("ask"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query: text, unlocked: unlocked, mode: mode })
+    });
+    const d = await res.json();
+    if (d.mode && d.mode !== mode) {
+      mode = d.mode;
+    }
+    await refresh(false);
+    if (d.voice) {
+      voiceText = d.voice;
+      document.getElementById("voiceBox").textContent = d.voice;
+      speakAuto(true);
+    }
+  } catch (e) {
+    resumeMic();
+  }
+}
+
+function startVoiceListener() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    setBadge("⚠ MIC NOT SUPPORTED");
+    return;
+  }
+  rec = new SR();
+  rec.lang = "en-IN";
+  rec.continuous = false;
+  rec.interimResults = true;
+  rec.onresult = function (e) {
+    const last = e.results[e.results.length - 1];
+    if (!last) return;
+    const transcript = last[0].transcript;
+    setBadge("🎤 \"" + transcript.slice(0, 20) + "\"");
+    if (last.isFinal) {
+      handleVoiceCommand(transcript);
+    }
+  };
+  rec.onerror = function (e) {
+    if (e.error === "no-speech" && entered && !isSpeaking) {
+      try { rec.start(); } catch (err) {}
+    } else {
+      setBadge("🎤 TAP TO SPEAK (" + e.error + ")");
+    }
+  };
+  rec.onend = function () {
+    if (entered && !isSpeaking) {
+      try { rec.start(); } catch (err) {}
+    }
+  };
+  try { rec.start(); } catch (err) {}
+}
+
+function manualMicWake() {
+  if (activeAudio) {
+    activeAudio.pause();
+    activeAudio = null;
+  }
+  isSpeaking = false;
+  setBadge("🎤 LISTENING NOW...");
+  if (!rec) {
+    startVoiceListener();
+  } else {
+    try { rec.stop(); } catch (e) {}
+    setTimeout(function () {
+      try { rec.start(); } catch (err) {}
+    }, 150);
+  }
+}
+
+function enterApp() {
+  entered = true;
+  const ov = document.getElementById("entryOverlay");
+  if (ov) ov.classList.add("hidden");
+  const badge = document.getElementById("voiceBadge");
+  if (badge) badge.onclick = manualMicWake;
+  startVoiceListener();
+  speakAuto(true);
+}
+
+async function verifyCode(codeStr) {
+  const res = await fetch(apiPath("unlock"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code: codeStr })
+  });
+  const d = await res.json();
+  if (d.unlocked) {
+    unlocked = true;
+    const b = document.getElementById("lockBtn");
+    b.textContent = "Lock 2: OPEN";
+    b.className = "px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-emerald-950 text-emerald-300 border border-emerald-700";
+    closePin();
+    refresh(true);
+  } else {
+    document.getElementById("pinMsg").textContent = d.voice;
+    voiceText = d.voice;
+    speakAuto(true);
+    pin = "";
+    drawPin();
+  }
+}
+
+async function refresh(forceSpeak) {
+  const query = apiPath("state") + "?unlocked=" + (unlocked ? "1" : "0") + "&mode=" + encodeURIComponent(mode);
+  const res = await fetch(query);
+  const d = await res.json();
+  if (forceSpeak) {
+    voiceText = d.voice;
+    document.getElementById("voiceBox").textContent = d.voice;
+  } else if (!voiceText) {
+    voiceText = d.voice;
+    document.getElementById("voiceBox").textContent = d.voice;
+  }
+  document.getElementById("sleepBtn").textContent = d.sleepShield ? "Sleep: ON (85%+)" : "Sleep: OFF";
+  if (forceSpeak) speakAuto(true);
+
+  const list = document.getElementById("queueList");
+  list.innerHTML = "";
+  if (d.items.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "border border-slate-800 rounded-2xl p-4 text-center text-xs text-slate-400";
+    empty.textContent = "No items in " + mode.toUpperCase() + " queue right now.";
+    list.appendChild(empty);
+    return;
+  }
+
+  d.items.forEach(function (item) {
+    const style = item.bucket === "VERIFIED"
+      ? "border-emerald-700 bg-emerald-950/25"
+      : item.bucket === "CHANCE"
+        ? "border-amber-700 bg-amber-950/25"
+        : "border-red-800 bg-red-950/25";
+    const pill = item.bucket === "VERIFIED"
+      ? "bg-emerald-600"
+      : item.bucket === "CHANCE"
+        ? "bg-amber-600"
+        : "bg-red-700";
+
+    const card = document.createElement("div");
+    card.className = "border rounded-2xl p-4 space-y-2 " + style;
+
+    const topRow = document.createElement("div");
+    topRow.className = "flex justify-between items-center";
+    const badge = document.createElement("span");
+    badge.className = "px-2 py-0.5 rounded text-[10px] font-bold text-white " + pill;
+    badge.textContent = item.bucket + " • " + item.confidence_pct + "% LOCKED";
+    const urg = document.createElement("span");
+    urg.className = "text-[11px] text-slate-400";
+    urg.textContent = "Urgency: " + item.urgency_pct + "%";
+    topRow.appendChild(badge);
+    topRow.appendChild(urg);
+
+    const h3 = document.createElement("h3");
+    h3.className = "font-bold text-sm text-white";
+    h3.textContent = item.title;
+
+    const p = document.createElement("p");
+    p.className = "text-xs text-slate-300";
+    p.textContent = item.detail;
+
+    const btnRow = document.createElement("div");
+    btnRow.className = "flex flex-wrap gap-2 pt-1";
+
+    const proofBtn = document.createElement("button");
+    proofBtn.className = "px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-[11px]";
+    proofBtn.textContent = "Inspect Proof";
+    proofBtn.onclick = function () { alert(item.proof_receipt); };
+
+    const chalBtn = document.createElement("button");
+    chalBtn.className = "px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-[11px]";
+    chalBtn.textContent = "Challenge %";
+    chalBtn.onclick = function () {
+      alert("Locked at " + item.confidence_pct + "%. Challenged 100 times — verified proof never bends.");
+    };
+
+    btnRow.appendChild(proofBtn);
+    btnRow.appendChild(chalBtn);
+
+    card.appendChild(topRow);
+    card.appendChild(h3);
+    card.appendChild(p);
+    card.appendChild(btnRow);
+    list.appendChild(card);
+  });
+}
+
+function setMode(m) {
+  mode = m;
+  refresh(true);
+}
+
+async function testBurst(level) {
+  mode = "live";
+  if (level === "50") {
+    await fetch(apiPath("webhook/notify"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ client: "live", app: "WhatsApp", sender: "Ramesh Kumar", text: "Are you free? Call me" })
+    });
+  } else {
+    for (let i = 0; i < 3; i++) {
+      await fetch(apiPath("webhook/notify"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ client: "live", app: "WhatsApp", sender: "Amma (Family VIP)", text: "Call me urgent" })
+      });
+    }
+  }
+  refresh(true);
+}
+
+function copyText() {
+  navigator.clipboard.writeText(voiceText);
+  alert("Copied verified summary!");
+}
+
+async function toggleSleep() {
+  await fetch(apiPath("sleep"), { method: "POST" });
+  refresh(true);
+}
+
+async function runGuard(override) {
+  const res = await fetch(apiPath("guard"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ override: override })
+  });
+  const d = await res.json();
+  voiceText = d.msg;
+  speakAuto(true);
+  if (!override && confirm(d.msg + "\n\nTap OK only if you need a stamped NON-VERIFIED DEMO record.")) {
+    runGuard(true);
+  } else {
+    alert(d.tag + ": " + d.msg);
+  }
+}
+
+function openPin() {
+  pin = "";
+  drawPin();
+  document.getElementById("pinModal").classList.remove("hidden");
+}
+
+function closePin() {
+  document.getElementById("pinModal").classList.add("hidden");
+}
+
+function drawPin() {
+  document.getElementById("pinScreen").textContent = pin.padEnd(4, "-");
+}
+
+async function tapKey(k) {
+  if (k === "C") {
+    pin = "";
+    return drawPin();
+  }
+  if (pin.length < 4) pin += k;
+  drawPin();
+  if (pin.length === 4) {
+    await verifyCode(pin);
+  }
+}
+
+["1", "2", "3", "4", "5", "6", "7", "8", "9", "C", "0"].forEach(function (k) {
+  const b = document.createElement("button");
+  b.textContent = k;
+  b.className = "py-3 rounded-xl bg-slate-800 hover:bg-slate-700";
+  b.onclick = function () { tapKey(k); };
+  document.getElementById("pad").appendChild(b);
+});
+
+refresh(false);
