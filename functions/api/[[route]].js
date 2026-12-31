@@ -8,32 +8,18 @@ export async function onRequest(context) {
       headers: { "Content-Type": "application/json" }
     });
 
-  function getPresetItems(mode) {
-    const presets = {
-      clinic: [
-        { id: 101, bucket: "VERIFIED", confidence_pct: 97, title: "Verified Patient: Dr. Arun Menon", detail: "+91-98471XXXXX | Dental Implant Consultation | 4:30 PM", proof_receipt: "Receipt #CL-401 | OTP + Calendar Slot Confirmed", urgency_pct: 65, is_family: 0 },
-        { id: 102, bucket: "CHANCE", confidence_pct: 52, title: "Partial Inquiry: Sneha Thomas", detail: "+91-94470XXXXX | Valid number, missing treatment slot", proof_receipt: "Receipt #CL-402 | Carrier Active, Slot Empty", urgency_pct: 50, is_family: 0 },
-        { id: 103, bucket: "BLOCKED", confidence_pct: 11, title: "Blocked Spam: +91-90000XXXXX", detail: "Disconnected VoIP number | Auto-rejected", proof_receipt: "Receipt #CL-403 | Telecom Spam Registry Hit", urgency_pct: 10, is_family: 0 }
-      ],
-      realestate: [
-        { id: 201, bucket: "VERIFIED", confidence_pct: 96, title: "Verified Site Visit: Rajesh Nair", detail: "+91-98952XXXXX | 3BHK Villa Kakkanad | Budget 1.2 Cr", proof_receipt: "Receipt #RE-801 | Verified Phone + Budget Qualified", urgency_pct: 70, is_family: 0 },
-        { id: 202, bucket: "CHANCE", confidence_pct: 54, title: "Partial Lead: Fathima Beevi", detail: "+91-97461XXXXX | Asked 'Call me' regarding plot price", proof_receipt: "Receipt #RE-802 | 50% Urgent: Single vague call request", urgency_pct: 50, is_family: 0 },
-        { id: 203, bucket: "BLOCKED", confidence_pct: 14, title: "Blocked Broker Spam: +91-80000XXXXX", detail: "Repeated promotional blast | Blocked automatically", proof_receipt: "Receipt #RE-803 | Known Ad-Blast Number", urgency_pct: 10, is_family: 0 }
-      ],
-      education: [
-        { id: 301, bucket: "VERIFIED", confidence_pct: 98, title: "Verified Student: Amal Krishnan", detail: "+91-94960XXXXX | UK MSc Data Science | IELTS 7.0 Ready", proof_receipt: "Receipt #ED-501 | Verified Phone + Academic Profile", urgency_pct: 68, is_family: 0 },
-        { id: 302, bucket: "CHANCE", confidence_pct: 50, title: "Partial Inquiry: Divya Menon", detail: "+91-95670XXXXX | Messaged 'Are you free?' for Germany intake", proof_receipt: "Receipt #ED-502 | 50% Urgent: Single inquiry ping", urgency_pct: 50, is_family: 0 },
-        { id: 303, bucket: "BLOCKED", confidence_pct: 12, title: "Blocked Fake Lead: +91-11111XXXXX", detail: "Invalid 10-digit sequence | Rejected before counselor call", proof_receipt: "Receipt #ED-503 | Failed Carrier Validation", urgency_pct: 10, is_family: 0 }
-      ]
-    };
-    return presets[mode] || null;
+  async function fetchItems(mode) {
+    const { results } = await env.DB.prepare(
+      "SELECT * FROM truth_queue WHERE topic = ? ORDER BY id DESC"
+    ).bind(mode).all();
+    return results || [];
   }
 
-  async function fetchItems(mode) {
-    const preset = getPresetItems(mode);
-    if (preset) return preset;
-    const { results } = await env.DB.prepare("SELECT * FROM truth_queue WHERE topic = ? ORDER BY id DESC").bind(mode).all();
-    return results;
+  if (path === "/api/clear" && request.method === "POST") {
+    const body = await request.json();
+    const target = String(body.mode || "live").trim().toLowerCase();
+    await env.DB.prepare("DELETE FROM truth_queue WHERE topic = ?").bind(target).run();
+    return json({ ok: true });
   }
 
   if (path === "/api/transcribe" && request.method === "POST") {
@@ -41,7 +27,7 @@ export async function onRequest(context) {
     try {
       const audioBuf = await request.arrayBuffer();
       if (!audioBuf || audioBuf.byteLength < 500) {
-        return json({ text: "", error: "Audio too short (" + (audioBuf ? audioBuf.byteLength : 0) + " bytes)" }, 400);
+        return json({ text: "", error: "Audio too short" }, 400);
       }
       const out = await env.AI.run("@cf/openai/whisper", {
         audio: Array.from(new Uint8Array(audioBuf))
@@ -104,7 +90,7 @@ export async function onRequest(context) {
     const body = await request.json();
     const queryText = String(body.query || "").trim();
     const unlocked = Boolean(body.unlocked);
-    const mode = String(body.mode || "clinic");
+    const mode = String(body.mode || "live");
 
     if (!unlocked) {
       return json({
@@ -114,7 +100,7 @@ export async function onRequest(context) {
     }
 
     const lower = queryText.toLowerCase();
-    if (/lock\s*(the\s*)?chat|seal\s*(the\s*)?chat|ലോക്ക്\s*ചാറ്റ്|ചാറ്റ്\s*ലോക്ക്|ലോക്ക്\s*ചെയ്യൂ|लॉक\s*चैट|चैट\s*लॉक|लॉक\s*करो/.test(lower)) {
+    if (/\block\b|\bseal\b|ലോക്ക്|ചാറ്റ് ലോക്ക്|लॉक/.test(lower)) {
       return json({
         action: "LOCK_CHAT",
         voice: "Understood boss. Private records are now sealed."
@@ -148,15 +134,29 @@ export async function onRequest(context) {
     const st = await env.DB.prepare("SELECT sleep_shield FROM vault_state WHERE id = 1").first();
     const sleepShield = st ? st.sleep_shield === 1 : false;
 
+    if (items.length === 0) {
+      return json({
+        action,
+        mode: nextMode,
+        sleepShield,
+        voice: "Boss, there are zero real records in " + nextMode + " right now. Send a WhatsApp message or webhook to test live data."
+      });
+    }
+
+    const top = items[0];
+    const verified = items.filter((i) => i.bucket === "VERIFIED");
+    const review = items.filter((i) => i.bucket === "CHANCE");
+    const blocked = items.filter((i) => i.bucket === "BLOCKED");
+    const urgentFam = items.filter((i) => i.is_family === 1 || i.urgency_pct >= 80);
+
     if (env.AI) {
       try {
         const sysPrompt =
-          "You are GN-VOX, a loyal, warm, respectful executive operations aide. " +
+          "You are GN-VOX, a loyal, truthful executive operations aide. " +
           "RULE 1: Address the user respectfully as 'boss' (or 'ബോസ്' in Malayalam, 'बॉस' in Hindi). " +
           "RULE 2: Reply 100% in the SAME language as the user (English, Malayalam, or Hindi). Never reveal internal lock commands. " +
-          "RULE 3: If the user asks 'are you sure' or challenges a score, calmly confirm the exact confidence percentage and proof receipt from the live database without changing any number. " +
-          "RULE 4: Keep your reply crisp (2 short spoken sentences). " +
-          "LIVE RECORDS (Sleep=" + (sleepShield ? "ON" : "OFF") + ", Mode=" + nextMode + "): " + JSON.stringify(items.slice(0, 6));
+          "RULE 3: ALWAYS cite the exact real names, message counts, confidence %, urgency %, and proof_receipt details from the LIVE D1 DATABASE below. Never give a generic answer without naming the specific record. Never invent data. Keep it crisp (2-3 spoken sentences). " +
+          "LIVE D1 DATABASE (Sleep=" + (sleepShield ? "ON" : "OFF") + ", Mode=" + nextMode + "): " + JSON.stringify(items.slice(0, 6));
 
         const aiOut = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
           messages: [
@@ -172,18 +172,26 @@ export async function onRequest(context) {
       } catch (err) {}
     }
 
-    const topItem = items[0];
-    const blocked = items.filter((i) => i.bucket === "BLOCKED");
-    const urgentFam = items.filter((i) => i.is_family === 1 || i.urgency_pct >= 80);
-    let fallbackReply = "Yes boss, I am sure. Every record is locked directly to its verified source receipt and cannot change without new proof.";
+    let specificReply = "Yes boss, I am sure. " + top.title + " (" + top.detail + ") is locked at " + top.confidence_pct + " percent confidence and " + top.urgency_pct + " percent urgency, verified via " + top.proof_receipt + ".";
     if (/block|spam/.test(lower)) {
-      fallbackReply = "Boss, you have " + blocked.length + " blocked spam " + (blocked.length === 1 ? "number" : "numbers") + " in " + nextMode + " mode.";
-    } else if (/family|urgent|amma|msg|message/.test(lower) && urgentFam.length > 0) {
-      fallbackReply = "Yes boss, priority alert from " + urgentFam[0].title + " at " + urgentFam[0].urgency_pct + " percent urgency.";
-    } else if (topItem && !/sure/.test(lower)) {
-      fallbackReply = "Boss, your top record is " + topItem.title + " verified at " + topItem.confidence_pct + " percent.";
+      specificReply = blocked.length > 0
+        ? ("Boss, you have " + blocked.length + " blocked " + (blocked.length === 1 ? "record" : "records") + ": " + blocked[0].title + " at " + blocked[0].confidence_pct + " percent (" + blocked[0].proof_receipt + ").")
+        : ("Boss, there are zero blocked numbers in " + nextMode + " right now.");
+    } else if (/review|partial|chance|50|40/.test(lower)) {
+      specificReply = review.length > 0
+        ? ("Boss, you have " + review.length + " partial " + (review.length === 1 ? "inquiry" : "inquiries") + " for review: " + review[0].title + " (" + review[0].detail + ") at " + review[0].confidence_pct + " percent confidence and " + review[0].urgency_pct + " percent urgency.")
+        : ("Boss, there are zero partial inquiries waiting for review in " + nextMode + ".");
+    } else if (/family|urgent|amma|msg|message|home|mom|dad/.test(lower)) {
+      specificReply = urgentFam.length > 0
+        ? ("Yes boss, priority alert: " + urgentFam[0].title + " (" + urgentFam[0].detail + ") at " + urgentFam[0].urgency_pct + " percent urgency, verified by " + urgentFam[0].proof_receipt + ".")
+        : ("Boss, there are zero urgent family alerts in " + nextMode + " right now.");
+    } else if (/verified|lead/.test(lower)) {
+      specificReply = verified.length > 0
+        ? ("Boss, you have " + verified.length + " verified " + (verified.length === 1 ? "record" : "records") + ", led by " + verified[0].title + " at " + verified[0].confidence_pct + " percent confidence (" + verified[0].detail + ").")
+        : ("Boss, there are zero verified records in " + nextMode + " right now.");
     }
-    return json({ action, mode: nextMode, sleepShield, voice: fallbackReply });
+
+    return json({ action, mode: nextMode, sleepShield, voice: specificReply });
   }
 
   if (path === "/api/webhook/notify" && request.method === "POST") {
@@ -256,7 +264,7 @@ export async function onRequest(context) {
 
   if (path === "/api/state" && request.method === "GET") {
     const unlocked = url.searchParams.get("unlocked") === "1";
-    const mode = url.searchParams.get("mode") || "clinic";
+    const mode = url.searchParams.get("mode") || "live";
     const st = await env.DB.prepare("SELECT sleep_shield FROM vault_state WHERE id = 1").first();
     const sleepShield = st ? st.sleep_shield === 1 : false;
 
@@ -272,14 +280,16 @@ export async function onRequest(context) {
       const greet = hr < 12 ? "Good morning boss." : hr < 17 ? "Good afternoon boss." : "Good evening boss.";
       const urgent = filtered.find((i) => i.urgency_pct >= 85 || i.is_family === 1);
       if (sleepShield && filtered.length === 0) {
-        voice = "Sleep shield is active, boss. Everything is quiet and no alerts crossed 85 percent urgency.";
+        voice = "Sleep shield is active, boss. Zero alerts crossed 85 percent urgency.";
       } else if (urgent) {
         voice = "Boss, priority attention needed: " + urgent.title + " at " + urgent.urgency_pct + " percent urgency. " + urgent.detail;
+      } else if (filtered.length === 0) {
+        voice = greet + " Zero real records in " + mode + " right now. Ready for live notifications.";
       } else {
         const v = filtered.filter((i) => i.bucket === "VERIFIED").length;
         const c = filtered.filter((i) => i.bucket === "CHANCE").length;
         const b = filtered.filter((i) => i.bucket === "BLOCKED").length;
-        voice = greet + " You have " + v + " verified " + (v === 1 ? "lead" : "leads") + ", " + c + " partial " + (c === 1 ? "inquiry" : "inquiries") + ", and " + b + " spam " + (b === 1 ? "number" : "numbers") + " blocked.";
+        voice = greet + " You have " + v + " verified " + (v === 1 ? "record" : "records") + ", " + c + " partial " + (c === 1 ? "inquiry" : "inquiries") + ", and " + b + " spam " + (b === 1 ? "number" : "numbers") + " blocked.";
       }
     }
 
