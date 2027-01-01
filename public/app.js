@@ -332,3 +332,349 @@ function openWhatsAppChat(phone10, msgText) {
   const waUrl = ["https:/", waHost, "91" + phone10].join("/") + "?text=" + encodeURIComponent(msgText || "");
   openExternalTarget(waUrl);
 }
+function tryVoiceCall(raw) {
+  const lower = raw.toLowerCase();
+  const contacts = JSON.parse(localStorage.getItem("gnvox_contacts") || "{}");
+
+  const schedCallMatch = raw.match(/(?:call|dial|ring)\s+([a-zA-Z\u0D00-\u0D7F\u0900-\u097F\s]{2,20}?)\s+(?:at|in)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?/i);
+  if (schedCallMatch) {
+    const person = schedCallMatch[1].trim();
+    const cKey = normalizeContactKey(person);
+    if (!contacts[cKey]) {
+      localStorage.setItem("gnvox_pending_contact", person);
+      const msg = "Boss, save " + person + "'s 10-digit number first so I can schedule the call.";
+      voiceText = msg;
+      const box = document.getElementById("voiceBox");
+      if (box) box.textContent = msg;
+      speakAuto(true);
+      return true;
+    }
+    let hr = parseInt(schedCallMatch[2], 10);
+    const min = schedCallMatch[3] ? parseInt(schedCallMatch[3], 10) : 0;
+    const mer = (schedCallMatch[4] || "").replace(/\./g, "").toLowerCase();
+    if (mer === "pm" && hr < 12) hr += 12;
+    if (mer === "am" && hr === 12) hr = 0;
+    const labelTime = schedCallMatch[2] + ":" + String(min).padStart(2, "0") + (mer ? (" " + mer.toUpperCase()) : "");
+    const msg = "Scheduled call to " + person + " at " + labelTime + ", boss. I will dial automatically even if the app is closed.";
+    voiceText = msg;
+    const box = document.getElementById("voiceBox");
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    if (window.AndroidBridge && window.AndroidBridge.scheduleCall) {
+      window.AndroidBridge.scheduleCall(contacts[cKey], hr, min);
+    }
+    return true;
+  }
+
+  const saveMatch = raw.match(/(?:save|say|set|add|store)\s+([a-zA-Z\u0D00-\u0D7F\u0900-\u097F\s]{2,20}?)(?:'s)?\s*(?:number|phone|contact)?\s*(?:is|as|to)?\s*(\+?\d[\d\s-]{8,14})/i);
+  if (saveMatch) {
+    const cLabel = saveMatch[1].trim();
+    const cKey = normalizeContactKey(cLabel);
+    const cNum = saveMatch[2].replace(/\D+/g, "").slice(-10);
+    if (cNum.length === 10) {
+      contacts[cKey] = cNum;
+      localStorage.setItem("gnvox_contacts", JSON.stringify(contacts));
+      localStorage.removeItem("gnvox_pending_contact");
+      syncNativeWatchlist();
+      const pendingWa = localStorage.getItem("gnvox_pending_wa_text");
+      if (pendingWa) {
+        localStorage.removeItem("gnvox_pending_wa_text");
+        const msg = "Saved " + cLabel + "'s number and opening WhatsApp to send your message, boss.";
+        voiceText = msg;
+        const box = document.getElementById("voiceBox");
+        if (box) box.textContent = msg;
+        speakAuto(true);
+        setTimeout(function () { openWhatsAppChat(cNum, pendingWa); }, 900);
+        return true;
+      }
+      const msg = "Saved " + cLabel + "'s number as " + cNum + ", boss. Say Call " + cLabel + " anytime.";
+      voiceText = msg;
+      const box = document.getElementById("voiceBox");
+      if (box) box.textContent = msg;
+      speakAuto(true);
+      return true;
+    }
+  }
+
+  const rawDigits = raw.replace(/\D+/g, "");
+  if (rawDigits.length >= 10 && !/\b(pin|code|lock|block|unblock)\b/.test(lower)) {
+    const cleanNum = rawDigits.slice(-10);
+    const pendingName = localStorage.getItem("gnvox_pending_contact");
+    const pendingWa = localStorage.getItem("gnvox_pending_wa_text");
+    if (pendingName) {
+      contacts[normalizeContactKey(pendingName)] = cleanNum;
+      localStorage.setItem("gnvox_contacts", JSON.stringify(contacts));
+      localStorage.removeItem("gnvox_pending_contact");
+      syncNativeWatchlist();
+      if (pendingWa) {
+        localStorage.removeItem("gnvox_pending_wa_text");
+        const msg = "Saved " + pendingName + "'s number and opening WhatsApp to send your message, boss.";
+        voiceText = msg;
+        const box = document.getElementById("voiceBox");
+        if (box) box.textContent = msg;
+        speakAuto(true);
+        setTimeout(function () { openWhatsAppChat(cleanNum, pendingWa); }, 900);
+        return true;
+      }
+      const msg = "Saved " + pendingName + "'s number as " + cleanNum + ", boss. Say Call " + pendingName + " anytime.";
+      voiceText = msg;
+      const box = document.getElementById("voiceBox");
+      if (box) box.textContent = msg;
+      speakAuto(true);
+      return true;
+    }
+    const msg = "Calling " + cleanNum + " now, boss.";
+    voiceText = msg;
+    const box = document.getElementById("voiceBox");
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(function () { window.location.href = "tel:+91" + cleanNum; }, 900);
+    return true;
+  }
+
+  const waSendMatch = raw.match(/(?:send|write)\s+(?:a\s+)?(?:(?:whatsapp|whats\s*app)\s+)?(?:msg|message)\s+(?:to\s+)?([a-zA-Z\u0D00-\u0D7F\u0900-\u097F\s]{2,20}?)(?:\s+(?:saying|that|text|message)\s+(.+))?$/i);
+  if (waSendMatch) {
+    const recipient = waSendMatch[1].trim();
+    const bodyTxt = (waSendMatch[2] || "").trim();
+    const rKey = normalizeContactKey(recipient);
+    if (contacts[rKey]) {
+      const msg = bodyTxt
+        ? ("Opening WhatsApp chat with " + recipient + " to send: " + bodyTxt)
+        : ("Opening WhatsApp chat with " + recipient + " now, boss.");
+      voiceText = msg;
+      const box = document.getElementById("voiceBox");
+      if (box) box.textContent = msg;
+      speakAuto(true);
+      setTimeout(function () { openWhatsAppChat(contacts[rKey], bodyTxt); }, 900);
+      return true;
+    }
+    localStorage.setItem("gnvox_pending_contact", recipient);
+    localStorage.setItem("gnvox_pending_wa_text", bodyTxt || "Hi");
+    const msg = "Boss, I don't have " + recipient + "'s number saved yet. Type or say the 10 digits now and I will open WhatsApp with your message.";
+    voiceText = msg;
+    const box = document.getElementById("voiceBox");
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    return true;
+  }
+
+  if (!/\b(call|dial|ring|വിളിക്കൂ|കോൾ|कॉल)\b/.test(lower)) return false;
+  if (/if\s+any\s+urgent|msg\s+or\s+call|notify|alert|when\s+he\s+call|when\s+she\s+call|when\s+they\s+call|block|unblock/.test(lower)) return false;
+
+  const nameMatch = raw.match(/(?:call|dial|ring|വിളിക്കൂ|കോൾ|कॉल)\s+([a-zA-Z\u0D00-\u0D7F\u0900-\u097F\s]{2,20})/i);
+  const targetLabel = nameMatch ? nameMatch[1].trim() : "";
+  const targetKey = normalizeContactKey(targetLabel);
+
+  if (targetKey && contacts[targetKey]) {
+    const savedNum = contacts[targetKey];
+    const msg = "Calling " + targetLabel + " now, boss.";
+    voiceText = msg;
+    const box = document.getElementById("voiceBox");
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(function () { window.location.href = "tel:+91" + savedNum; }, 900);
+    return true;
+  }
+
+  const matchedItem = allItems.find(function (i) {
+    return targetLabel && (i.title + " " + i.detail).toLowerCase().includes(targetLabel.toLowerCase());
+  });
+
+  if (matchedItem) {
+    const foundPhone = (matchedItem.title + " " + matchedItem.detail).replace(/\s+/g, "").match(/(\+91)?([6-9]\d{9})/);
+    if (foundPhone) {
+      const msg = "Dialing " + matchedItem.title + " at " + foundPhone[2] + ", boss.";
+      voiceText = msg;
+      const box = document.getElementById("voiceBox");
+      if (box) box.textContent = msg;
+      speakAuto(true);
+      setTimeout(function () { window.location.href = "tel:+91" + foundPhone[2]; }, 900);
+      return true;
+    }
+  }
+
+  const who = targetLabel || "that contact";
+  if (targetLabel) localStorage.setItem("gnvox_pending_contact", targetLabel);
+  const msg = "Boss, I don't have " + who + "'s number saved yet. Type or say the 10-digit number now to save it.";
+  voiceText = msg;
+  const box = document.getElementById("voiceBox");
+  if (box) box.textContent = msg;
+  speakAuto(true);
+  return true;
+}
+
+function hasWakeWord(raw) {
+  if (!aideName || aideName === "Aide") return /\b(hey|hi|ok|okay|hello)\b/i.test(raw);
+  const prefix = aideName.slice(0, 3).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const rx = new RegExp("(?:hey|hi|ok|okay|hello|ഹേ|ഹായ്|हे)\\s+" + prefix + "|\\b" + prefix + "[a-zA-Z\\u0D00-\\u0D7F\\u0900-\\u097F]*\\b", "i");
+  return rx.test(raw);
+}
+
+function stripWakePrefix(raw) {
+  if (!aideName || aideName === "Aide") return raw;
+  const prefix = aideName.slice(0, 3).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const rx = new RegExp("^(?:hey|hi|ok|okay|hello|ഹേ|ഹായ്|हे)?\\s*" + prefix + "[a-zA-Z\\u0D00-\\u0D7F\\u0900-\\u097F]*[,\\s]*", "i");
+  const cleaned = raw.replace(rx, "").trim();
+  return cleaned || ("Yes boss, " + aideName + " is listening.");
+}
+
+async function handleVoiceCommand(spoken) {
+  entered = true;
+  const rawText = spoken.trim();
+  if (!rawText) {
+    afterSpeechEnds();
+    return;
+  }
+
+  const detectedPin = extractPinFromSpeech(rawText);
+  if (detectedPin && !unlocked) {
+    await verifyCode(detectedPin);
+    return;
+  }
+
+  const wakePresent = hasWakeWord(rawText);
+  const text = stripWakePrefix(rawText);
+  const lower = text.toLowerCase();
+  const box = document.getElementById("voiceBox");
+
+  if (/^(?:stop|quiet|silence|shut up|be quiet|stop speaking|stop talking|hush|മതി|നിർത്തൂ|रुको|चुप)$/i.test(text.trim())) {
+    stopAllSpeech();
+    stopRepeatingAlert();
+    if (isRecording && mediaRec) {
+      try { mediaRec.stop(); } catch (e) {}
+    }
+    if (window.AndroidBridge && window.AndroidBridge.stopSpeechNative) {
+      try { window.AndroidBridge.stopSpeechNative(); } catch (e) {}
+    }
+    if (box) box.textContent = "Stopped, boss.";
+    return;
+  }
+
+  const voiceSwitchMatch = rawText.match(/(?:change|switch|set)\s+(?:to\s+|your\s+)?(english|malayalam|hindi)\s*(?:voice|language)?/i);
+  if (wakePresent && voiceSwitchMatch) {
+    const chosen = voiceSwitchMatch[1].toLowerCase();
+    voiceLang = chosen === "malayalam" ? "ml" : chosen === "hindi" ? "hi" : "en";
+    localStorage.setItem("gnvox_voice_lang", voiceLang);
+    const replyMap = {
+      en: "Switched to natural English human voice, boss. I will keep this voice until you ask me to change it.",
+      ml: "ശരി ബോസ്, മലയാളം ശബ്ദത്തിലേക്ക് മാറ്റിയിരിക്കുന്നു. നിങ്ങൾ ആവശ്യപ്പെടുന്നത് വരെ ഈ ശബ്ദം തുടരും.",
+      hi: "ठीक है बॉस, अब मैं हिंदी आवाज़ में बात करूँगी। जब तक आप न कहें, यही आवाज़ रहेगी।"
+    };
+    voiceText = replyMap[voiceLang];
+    if (box) box.textContent = voiceText;
+    speakAuto(true);
+    return;
+  }
+
+  if (wakePresent && /\b(active|activate|mic on|turn on|wake up|start|ആക്ടിവേറ്റ്|ഓൺ|चालू)\b/.test(lower) && !/sleep|alarm|wifi|hotspot|bluetooth/.test(lower)) {
+    voiceEnabled = true;
+    updateHeaderBadges();
+    const msg = "Listening active now, boss. How can I help you?";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(manualMicWake, 2200);
+    return;
+  }
+
+  const timerMatch = lower.match(/(?:remind\s+me\s+in|set\s+(?:a\s+)?timer\s+(?:for\s+)?)\s*(\d+)\s*(second|seconds|sec|minute|minutes|min|mins|hour|hours|hr)\s*(?:to\s+(.+))?/i);
+  if (timerMatch) {
+    const num = parseInt(timerMatch[1], 10);
+    const unit = timerMatch[2].toLowerCase();
+    const taskLabel = (timerMatch[3] || "GN-VOX Reminder").trim();
+    const secs = unit.startsWith("hour") || unit.startsWith("hr") ? num * 3600 : unit.startsWith("min") ? num * 60 : num;
+    const msg = "Setting a " + num + " " + unit + " reminder for " + taskLabel + ", boss.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(function () {
+      if (window.AndroidBridge && window.AndroidBridge.setTimer) {
+        window.AndroidBridge.setTimer(secs, taskLabel);
+      }
+    }, 800);
+    return;
+  }
+
+  const exactRemindMatch = lower.match(/remind\s+(?:me\s+)?(?:at\s+|in\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?\s*(?:to\s+(.+))?/i);
+  if (exactRemindMatch) {
+    let hr = parseInt(exactRemindMatch[1], 10);
+    const min = exactRemindMatch[2] ? parseInt(exactRemindMatch[2], 10) : 0;
+    const mer = (exactRemindMatch[3] || "").replace(/\./g, "").toLowerCase();
+    const taskLabel = (exactRemindMatch[4] || "GN-VOX Reminder").trim();
+    if (mer === "pm" && hr < 12) hr += 12;
+    if (mer === "am" && hr === 12) hr = 0;
+    const labelTime = exactRemindMatch[1] + ":" + String(min).padStart(2, "0") + (mer ? (" " + mer.toUpperCase()) : "");
+    const msg = "Setting a reminder at " + labelTime + " for " + taskLabel + ", boss.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(function () {
+      if (window.AndroidBridge && window.AndroidBridge.setAlarm) {
+        window.AndroidBridge.setAlarm(hr, min, taskLabel);
+      }
+    }, 800);
+    return;
+  }
+
+  if (/\b(turn off|switch off|go off|deactivate|stop listening|mic off|ഓഫ്|ബന്ദ്|बंद करो)\b/.test(lower) && !/sleep|alarm|alert|remind|timer/.test(lower)) {
+    if (isRecording && mediaRec) {
+      try { mediaRec.stop(); } catch (e) {}
+    }
+    const msg = "Mic turned off, boss. Say Hey " + aideName + " active or tap the mic whenever you want me to listen again.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    return;
+  }
+
+  if (awaitingNewName && unlocked) {
+    awaitingNewName = false;
+    const cleanNew = text.replace(/^(?:your\s+name\s+is|call\s+you|it\s+is|make\s+it|new\s+name\s+is)\s+/i, "").replace(/[^a-zA-Z\u0D00-\u0D7F\u0900-\u097F]/g, "").trim();
+    if (cleanNew.length >= 2) {
+      return handleVoiceCommand("Change your name to " + cleanNew);
+    }
+  }
+
+  awaitingUpdateReply = false;
+  if (box) box.textContent = "“" + rawText + "”";
+
+  if (/\b(turn off|stop|cancel|clear|dismiss)\s+(?:all\s+)?(?:alert|alerts|notification|notifications)\b/.test(lower)) {
+    notifyUrgentLive = false;
+    vipWatchList = [];
+    autoCallBackList = [];
+    localStorage.removeItem("gnvox_vip_watch");
+    localStorage.removeItem("gnvox_autocallback");
+    stopRepeatingAlert();
+    syncNativeWatchlist();
+    const msg = "Repeating alerts and watchlists turned off, boss.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    return;
+  }
+
+  if (/\b(turn off|dismiss|stop|cancel)\s+(?:the\s+|my\s+)?(?:timer|reminder)\b/.test(lower)) {
+    const msg = "Stopping your active timer now, boss.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(function () {
+      if (window.AndroidBridge && window.AndroidBridge.dismissTimer) {
+        window.AndroidBridge.dismissTimer();
+      }
+    }, 700);
+    return;
+  }
+
+  if (/\b(turn off|dismiss|stop|cancel)\s+(?:the\s+|my\s+)?alarm\b/.test(lower)) {
+    const msg = "Turning off your active alarm now, boss.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(function () {
+      if (window.AndroidBridge && window.AndroidBridge.dismissAlarm) {
+        window.AndroidBridge.dismissAlarm();
+      }
+    }, 700);
+    return;
+  }
