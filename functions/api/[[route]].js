@@ -8,15 +8,16 @@ export async function onRequest(context) {
       headers: { "Content-Type": "application/json" }
     });
 
-  const noiseRx = /ongoing call|spam protection disabled|sensitive notification content hidden|checking for new messages|whatsapp web|backup in progress|missed messages|download complete|downloading|story uploading|uploading|sending video|sending photo|\.zip|\.apk|\d+(\.\d+)?\s*(mb|kb|gb)\b|\d+\s+messages\s+from\s+\d+\s+chats/i;
+  const noiseRx = /ongoing call|spam protection disabled|sensitive notification content hidden|checking for new messages|whatsapp web|backup in progress|missed messages|download complete|downloading|story uploading|uploading|sending video|sending photo|\.zip|\.apk|\d+(\.\d+)?\s*(mb|kb|gb)\b|\d+\s+messages\s+from\s+\d+\s+chats|clock is running|tap to view details or stop the app|^calling$|^dialing$/i;
+  const blockedAppRx = /^(alarmclock|clock|themestore|vplay|supply|naviapp|android|systemui|settings|miui|oneui|coloros|launcher)$/i;
   const lockRx = /\b(lock|locked|log|look|lok|seal|sealed)\b|ലോക്ക്|ചാറ്റ് ലോക്ക്|लॉक/i;
 
-  function istDateObj() {
-    return new Date(Date.now() + 5.5 * 3600000);
+  function istDateObj(offsetDays = 0) {
+    return new Date(Date.now() + 5.5 * 3600000 - offsetDays * 86400000);
   }
 
   function istTimeNow() {
-    const d = istDateObj();
+    const d = istDateObj(0);
     let h = d.getUTCHours();
     const m = String(d.getUTCMinutes()).padStart(2, "0");
     const ap = h >= 12 ? "PM" : "AM";
@@ -24,8 +25,32 @@ export async function onRequest(context) {
     return h + ":" + m + " " + ap;
   }
 
-  function istDateToday() {
-    return istDateObj().toISOString().slice(0, 10);
+  function istDateStr(offsetDays = 0) {
+    return istDateObj(offsetDays).toISOString().slice(0, 10);
+  }
+
+  async function localizeReply(text, targetLang) {
+    const lang = String(targetLang || "en").trim();
+    if (!text || /^en(glish)?$/i.test(lang) || !env.AI) return text;
+    if (/^ml$|malayalam/i.test(lang) && /[\u0D00-\u0D7F]/.test(text)) return text;
+    if (/^hi$|hindi/i.test(lang) && /[\u0900-\u097F]/.test(text)) return text;
+    const langName = /^ml$/i.test(lang)
+      ? "natural spoken Malayalam (മലയാളം script)"
+      : /^hi$/i.test(lang)
+        ? "natural spoken Hindi (हिन्दी script)"
+        : ("natural spoken " + lang);
+    try {
+      const tr = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
+        messages: [
+          { role: "system", content: "Translate the assistant reply accurately into " + langName + ". Keep numbers, times, and names accurate. Output ONLY the translated text, nothing else." },
+          { role: "user", content: text }
+        ]
+      });
+      const out = String(tr.response || "").trim();
+      return out || text;
+    } catch (e) {
+      return text;
+    }
   }
 
   async function ensureClientProfile(clientKey) {
@@ -52,7 +77,11 @@ export async function onRequest(context) {
     const { results } = await env.DB.prepare(
       "SELECT * FROM truth_queue WHERE topic = ? ORDER BY id DESC"
     ).bind(mode).all();
-    return (results || []).filter((r) => !noiseRx.test(r.title + " " + r.detail));
+    return (results || []).filter((r) => {
+      const appPrefix = r.title.split(":")[0].trim();
+      if (blockedAppRx.test(appPrefix)) return false;
+      return !noiseRx.test(r.title + " " + r.detail);
+    });
   }
 
   if (path === "/api/clear" && request.method === "POST") {
@@ -86,15 +115,14 @@ export async function onRequest(context) {
       return json({ fallback: true, reason: "Missing ELEVENLABS_API_KEY" }, 400);
     }
 
-    const voiceActors = {
-      en: { id: "cgSgspJ2msm6clMCkdW9" },
-      ml: { id: "9BWtsMINqrJLrRacOk9x" },
-      hi: { id: "pFZP5JQG7iQjIQuC4Bku" }
-    };
-    const chosen = voiceActors[voiceLang] || voiceActors.en;
+    const voiceId = /^hi$|hindi/i.test(voiceLang)
+      ? "pFZP5JQG7iQjIQuC4Bku"
+      : /^ml$|malayalam/i.test(voiceLang)
+        ? "9BWtsMINqrJLrRacOk9x"
+        : "EXAVITQu4vr4xnSDxMaL";
 
     const apiHost = ["api", "elevenlabs", "io"].join(".");
-    const base = ["https:/", apiHost, "v1", "text-to-speech", chosen.id, "stream"].join("/");
+    const base = ["https:/", apiHost, "v1", "text-to-speech", voiceId, "stream"].join("/");
     const ttsUrl = base + "?optimize_streaming_latency=2&output_format=mp3_44100_128";
     const cleanSpeech = text
       .replace(/\bAmma\b/gi, "Umma")
@@ -148,13 +176,14 @@ export async function onRequest(context) {
     const queryText = String(body.query || "").trim();
     const unlocked = Boolean(body.unlocked);
     const mode = String(body.mode || "live");
+    const replyLang = String(body.replyLang || "en").trim();
     const lastFact = String(body.lastVerifiedFact || "").trim();
     const profile = await ensureClientProfile(mode);
 
     if (!unlocked) {
       return json({
         action: "LOCKED",
-        voice: "Excuse me... who are you? Why are you using this user account? Speak or enter your 4-digit code to reopen."
+        voice: await localizeReply("Excuse me... who are you? Why are you using this user account? Speak or enter your 4-digit code to reopen.", replyLang)
       });
     }
 
@@ -164,7 +193,7 @@ export async function onRequest(context) {
       return json({
         action: "NONE",
         mode,
-        voice: "100 percent certain, boss. Verified at 96 percent confidence directly from the live feed: " + lastFact + " I do not change verified facts."
+        voice: await localizeReply("100 percent certain, boss. Verified at 96 percent confidence directly from the live feed: " + lastFact + " I do not change verified facts.", replyLang)
       });
     }
 
@@ -190,14 +219,14 @@ export async function onRequest(context) {
             verifiedFact: factText,
             confidence: 96,
             mode,
-            voice: "Boss, here is today's verified news at 96 percent confidence. First: " + entries.join(". Next: ") + "."
+            voice: await localizeReply("Boss, here is today's verified news at 96 percent confidence. First: " + entries.join(". Next: ") + ".", replyLang)
           });
         }
       } catch (e) {}
       return json({
         action: "NONE",
         mode,
-        voice: "Boss, I could not reach the live news feed right now. Please check your internet connection."
+        voice: await localizeReply("Boss, I could not reach the live news feed right now. Please check your internet connection.", replyLang)
       });
     }
 
@@ -209,7 +238,7 @@ export async function onRequest(context) {
         action: "SET_NAME",
         aideName: chosenName,
         mode,
-        voice: "Old name deleted. Name locked to " + chosenName + ", boss. Say Hey " + chosenName + " whenever you need anything."
+        voice: await localizeReply("Old name deleted. Name locked to " + chosenName + ", boss. Say Hey " + chosenName + " whenever you need anything.", replyLang)
       });
     }
 
@@ -217,7 +246,7 @@ export async function onRequest(context) {
       return json({
         action: "ASK_NEW_NAME",
         mode,
-        voice: "Sure boss, I will delete my old name. Tell me what new name you want to give me."
+        voice: await localizeReply("Sure boss, I will delete my old name. Tell me what new name you want to give me.", replyLang)
       });
     }
 
@@ -229,14 +258,14 @@ export async function onRequest(context) {
         action: "SET_PIN",
         pinCode: nextPin,
         mode,
-        voice: "Personal lock code updated to " + nextPin.split("").join(" ") + ", boss."
+        voice: await localizeReply("Personal lock code updated to " + nextPin.split("").join(" ") + ", boss.", replyLang)
       });
     }
 
     if (lockRx.test(lower)) {
       return json({
         action: "LOCK_CHAT",
-        voice: "Understood boss. Private records are now sealed."
+        voice: await localizeReply("Understood boss. Private records are now sealed.", replyLang)
       });
     }
 
@@ -249,7 +278,7 @@ export async function onRequest(context) {
         action: "SLEEP_ON",
         mode: nextMode,
         sleepShield: true,
-        voice: "Sleep mode is now on, boss. Casual messages are silenced and only emergencies or watched contacts will alert you."
+        voice: await localizeReply("Sleep mode is now on, boss. Casual messages are silenced and only emergencies or watched contacts will alert you.", replyLang)
       });
     } else if (/sleep\s*off|turn\s*off\s*sleep|wake\s*up|disable\s*sleep|turn\s*off\s*sleep\s*mode|സ്ലീപ് ഓഫ്|ഉണരുക|स्लीप ऑफ|जाग/.test(lower)) {
       await env.DB.prepare("UPDATE vault_state SET sleep_shield = 0 WHERE id = 1").run();
@@ -257,7 +286,7 @@ export async function onRequest(context) {
         action: "SLEEP_OFF",
         mode: nextMode,
         sleepShield: false,
-        voice: "Sleep mode is now off, boss. All notifications are visible."
+        voice: await localizeReply("Sleep mode is now off, boss. All notifications are visible.", replyLang)
       });
     } else if (/clinic|hospital|doctor|ക്ലിനിക്ക്|क्लिनिक/.test(lower)) {
       nextMode = "clinic";
@@ -277,6 +306,47 @@ export async function onRequest(context) {
     const st = await env.DB.prepare("SELECT sleep_shield FROM vault_state WHERE id = 1").first();
     const sleepShield = st ? st.sleep_shield === 1 : false;
 
+    const daysAgoMatch = lower.match(/(\d+)\s*days?\s*(?:ago|before|back)/);
+    if (daysAgoMatch || /\byesterday\b/.test(lower)) {
+      const offset = daysAgoMatch ? parseInt(daysAgoMatch[1], 10) : 1;
+      const targetDate = istDateStr(offset);
+      const dateRows = items.filter((i) => i.proof_receipt.includes("Date: " + targetDate));
+      if (dateRows.length === 0) {
+        return json({
+          action: "SHOW_DATE",
+          filterDate: targetDate,
+          mode: nextMode,
+          sleepShield,
+          voice: await localizeReply("Boss, there are zero recorded messages from " + targetDate + " (" + offset + " days ago).", replyLang)
+        });
+      }
+      return json({
+        action: "SHOW_DATE",
+        filterDate: targetDate,
+        mode: nextMode,
+        sleepShield,
+        voice: await localizeReply("Boss, found " + dateRows.length + " messages from " + targetDate + ". Latest: " + dateRows[0].title + " saying " + dateRows[0].detail + ".", replyLang)
+      });
+    }
+
+    const exactDateMatch = lower.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
+    if (exactDateMatch) {
+      const targetDate = exactDateMatch[1];
+      const dateRows = items.filter((i) => i.proof_receipt.includes("Date: " + targetDate));
+      return json({
+        action: "SHOW_DATE",
+        filterDate: targetDate,
+        mode: nextMode,
+        sleepShield,
+        voice: await localizeReply(
+          dateRows.length > 0
+            ? ("Boss, showing " + dateRows.length + " messages from " + targetDate + ". Latest: " + dateRows[0].title + " saying " + dateRows[0].detail + ".")
+            : ("Boss, zero messages recorded on " + targetDate + "."),
+          replyLang
+        )
+      });
+    }
+
     if (/\b(otp|verification code|delivery code)\b/.test(lower)) {
       const otpRows = items.filter((i) => /\b\d{4,6}\b/.test(i.detail) && /otp|code|verification|delivery|swiggy|zomato|amazon|flipkart|bank/i.test(i.title + " " + i.detail));
       if (otpRows.length > 0) {
@@ -287,10 +357,10 @@ export async function onRequest(context) {
           otp: codeDigits,
           mode: nextMode,
           sleepShield,
-          voice: "Boss, your latest OTP from " + otpRows[0].title + " is " + codeDigits.split("").join(" ") + ". I have copied it to your clipboard."
+          voice: await localizeReply("Boss, your latest OTP from " + otpRows[0].title + " is " + codeDigits.split("").join(" ") + ". I have copied it to your clipboard.", replyLang)
         });
       }
-      return json({ action, mode: nextMode, sleepShield, voice: "Boss, there are no OTP messages in your notifications right now." });
+      return json({ action, mode: nextMode, sleepShield, voice: await localizeReply("Boss, there are no OTP messages in your notifications right now.", replyLang) });
     }
 
     if (/\b(spend|spent|expense|expenses|debited|upi)\b/.test(lower)) {
@@ -301,33 +371,34 @@ export async function onRequest(context) {
         if (amt) total += parseFloat(amt[1].replace(/,/g, ""));
       });
       if (spendRows.length === 0) {
-        return json({ action, mode: nextMode, sleepShield, voice: "Boss, zero bank or UPI debit alerts recorded yet." });
+        return json({ action, mode: nextMode, sleepShield, voice: await localizeReply("Boss, zero bank or UPI debit alerts recorded yet.", replyLang) });
       }
       return json({
         action: "SHOW_APP",
         appFilter: "FINANCE",
         mode: nextMode,
         sleepShield,
-        voice: "Boss, you have " + spendRows.length + " bank or UPI debit alerts totaling " + Math.round(total) + " rupees. Latest: " + spendRows[0].title + " — " + spendRows[0].detail + "."
+        voice: await localizeReply("Boss, you have " + spendRows.length + " bank or UPI debit alerts totaling " + Math.round(total) + " rupees. Latest: " + spendRows[0].title + " — " + spendRows[0].detail + ".", replyLang)
       });
     }
 
     if (/\b(bill|bills|kseb|electricity|recharge|emi|due)\b/.test(lower)) {
       const billRows = items.filter((i) => /bill|kseb|electricity|recharge|due|emi|broadband|postpaid/i.test(i.title + " " + i.detail));
       if (billRows.length === 0) {
-        return json({ action, mode: nextMode, sleepShield, voice: "Boss, zero pending bill or recharge alerts found." });
+        return json({ action, mode: nextMode, sleepShield, voice: await localizeReply("Boss, zero pending bill or recharge alerts found.", replyLang) });
       }
       return json({
         action: "SHOW_APP",
         appFilter: "FINANCE",
         mode: nextMode,
         sleepShield,
-        voice: "Boss, you have " + billRows.length + " bill or due-date alerts: " + billRows[0].title + " saying " + billRows[0].detail + "."
+        voice: await localizeReply("Boss, you have " + billRows.length + " bill or due-date alerts: " + billRows[0].title + " saying " + billRows[0].detail + ".", replyLang)
       });
     }
 
     const appFilters = [
       { key: "whatsapp", label: "WhatsApp" },
+      { key: "what's app", label: "WhatsApp" },
       { key: "email", label: "Email" },
       { key: "gmail", label: "Email" },
       { key: "instagram", label: "Instagram" },
@@ -344,7 +415,7 @@ export async function onRequest(context) {
           appFilter: requestedApp.label,
           mode: nextMode,
           sleepShield,
-          voice: "Boss, there are zero new " + requestedApp.label + " messages right now."
+          voice: await localizeReply("Boss, there are zero new " + requestedApp.label + " messages right now.", replyLang)
         });
       }
       const listTxt = appItems.slice(0, 3).map((m) => {
@@ -358,7 +429,7 @@ export async function onRequest(context) {
         appFilter: requestedApp.label,
         mode: nextMode,
         sleepShield,
-        voice: "Boss, on " + requestedApp.label + " you have: " + listTxt.join(". Next, ") + "."
+        voice: await localizeReply("Boss, on " + requestedApp.label + " you have: " + listTxt.join(". Next, ") + ".", replyLang)
       });
     }
 
@@ -367,7 +438,7 @@ export async function onRequest(context) {
         action,
         mode: nextMode,
         sleepShield,
-        voice: "Boss, there are zero messages right now. Everything is clear."
+        voice: await localizeReply("Boss, there are zero messages right now. Everything is clear.", replyLang)
       });
     }
 
@@ -379,14 +450,14 @@ export async function onRequest(context) {
         const prefix = idx === 0 ? "First, highest priority: " : "Next, ";
         const tm = it.proof_receipt.match(/Time:\s*([^|]+)/);
         const when = tm ? tm[1].trim() : "today";
-        return prefix + it.title + " at " + when + ", saying " + it.detail + " (" + it.confidence_pct + "% verified).";
+        return prefix + it.title + " at " + when + ", saying " + it.detail + ".";
       });
       return json({
         action: "SHOW_APP",
         appFilter: "ALL",
         mode: nextMode,
         sleepShield,
-        voice: "Here is today's verified update, boss. " + summaryLines.join(" ")
+        voice: await localizeReply("Here is today's verified update, boss. " + summaryLines.join(" "), replyLang)
       });
     }
 
@@ -400,10 +471,10 @@ export async function onRequest(context) {
           appFilter: "ALL",
           mode: nextMode,
           sleepShield,
-          voice: "Boss, at " + timeQueryMatch[1] + " you received " + matchedTime.length + " message: " + matchedTime[0].title + " saying " + matchedTime[0].detail + "."
+          voice: await localizeReply("Boss, at " + timeQueryMatch[1] + " you received " + matchedTime.length + " message: " + matchedTime[0].title + " saying " + matchedTime[0].detail + ".", replyLang)
         });
       }
-      return json({ action, mode: nextMode, sleepShield, voice: "Boss, zero messages arrived at " + timeQueryMatch[1] + "." });
+      return json({ action, mode: nextMode, sleepShield, voice: await localizeReply("Boss, zero messages arrived at " + timeQueryMatch[1] + ".", replyLang) });
     }
 
     const personItems = items.filter((i) => {
@@ -419,7 +490,7 @@ export async function onRequest(context) {
         appFilter: "ALL",
         mode: nextMode,
         sleepShield,
-        voice: "Boss, " + m.title + " at " + when + " said: " + m.detail + " (" + m.confidence_pct + "% verified)."
+        voice: await localizeReply("Boss, " + m.title + " at " + when + " said: " + m.detail + ".", replyLang)
       });
     }
 
@@ -428,7 +499,7 @@ export async function onRequest(context) {
       appFilter: "ALL",
       mode: nextMode,
       sleepShield,
-      voice: "Boss, your latest verified message is from " + top.title + " saying " + top.detail + "."
+      voice: await localizeReply("Boss, your latest verified message is from " + top.title + " saying " + top.detail + ".", replyLang)
     });
   }
 
@@ -441,84 +512,73 @@ export async function onRequest(context) {
     const lower = (sender + " " + text).toLowerCase();
     const appLower = appName.toLowerCase();
     const nowTime = istTimeNow();
-    const nowDate = istDateToday();
+    const nowDate = istDateStr(0);
 
-    if (noiseRx.test(lower)) {
-      return json({ ok: true, ignored: "status_banner" });
+    if (blockedAppRx.test(appLower) || noiseRx.test(lower)) {
+      return json({ ok: true, ignored: "system_or_timer_noise" });
     }
 
-    if (/snapchat|youtube|android|supply|naviapp|themestore|flipkart|amazon|myntra|meesho|swiggy|zomato/.test(appLower) && !/urgent|emergency|hospital|accident|otp|delivered|debited/.test(lower)) {
-      return json({ ok: true, ignored: "promo_or_system_app" });
+    if (/snapchat|youtube|flipkart|amazon|myntra|meesho|swiggy|zomato/.test(appLower) && !/urgent|emergency|hospital|accident|otp|delivered|debited/.test(lower)) {
+      return json({ ok: true, ignored: "promo_app" });
     }
 
     const dupRow = await env.DB.prepare(
-      "SELECT id FROM truth_queue WHERE topic = ? AND title LIKE ? AND detail = ? ORDER BY id DESC LIMIT 1"
-    ).bind(client, appName + ": " + sender + "%", text.slice(0, 120)).first();
+      "SELECT id FROM truth_queue WHERE topic = ? AND title = ? AND detail = ? ORDER BY id DESC LIMIT 1"
+    ).bind(client, appName + ": " + sender, text.slice(0, 140)).first();
 
     if (dupRow) {
       return json({ ok: true, ignored: "duplicate_notification" });
     }
 
-    const existing = await env.DB.prepare(
-      "SELECT id, title FROM truth_queue WHERE topic = ? AND title LIKE ? ORDER BY id DESC LIMIT 1"
-    ).bind(client, appName + ": " + sender + "%").first();
-
-    let prevCount = 0;
-    if (existing) {
-      const m = existing.title.match(/\((\d+)x\)/);
-      prevCount = m ? parseInt(m[1], 10) : 1;
-    }
-    const burstCount = prevCount + 1;
-
-    const isSeriousChannel = /whatsapp|email|telegram|call|sms/.test(appLower);
+    const isHumanChat = /whatsapp|instagram|telegram|email|call|sms|truecaller/.test(appLower);
+    const isAdOrPromo = /off|discount|sale|cashback|win|free|offer|promo|subscribe|limited time|voucher|coupon|deal/i.test(lower) && !/otp|debited|hospital|urgent|emergency/.test(lower);
     const isFamily = /daughter|mom|dad|wife|husband|home|amma|achan/.test(lower) ? 1 : 0;
     const isVagueCall = /call me|are you free|need to talk|talk to you/.test(lower);
     const isTrueEmergency = /emergency|hospital|accident|help me|need help|urgent|asap|right now|ambulance|police|danger/.test(lower);
     const isBusinessSerious = /payment|invoice|meeting|appointment|booking|quote|price|budget|debited|kseb|bill|otp/.test(lower);
     const hasPhone = /(\+91)?[6-9]\d{9}/.test(text.replace(/\s+/g, ""));
-    const isSpam = /loan|casino|betting|lottery|win cash|free gift|offer|promo|blocked call/.test(lower);
+    const isSpam = /loan|casino|betting|lottery|blocked call/.test(lower);
 
     let bucket = "CHANCE";
-    let confidence = 65;
-    let urgency = 25;
-    let reason = "Verified " + appName + " message";
+    let confidence = isHumanChat ? 92 : 0;
+    let urgency = 20;
+    let reason = isHumanChat ? ("Human chat on " + appName) : "Casual alert";
 
     if (isSpam) {
       bucket = "BLOCKED";
       confidence = 99;
       urgency = 5;
       reason = "Blocked by GN-VOX Shield";
-    } else if (isSeriousChannel && (isTrueEmergency || (isFamily && isVagueCall) || (isFamily && burstCount >= 3))) {
+    } else if (isAdOrPromo) {
+      bucket = "CHANCE";
+      confidence = 0;
+      urgency = 10;
+      reason = "Casual promo";
+    } else if (isHumanChat && (isTrueEmergency || (isFamily && isVagueCall))) {
       bucket = "VERIFIED";
       confidence = 98;
       urgency = 98;
       reason = "EMERGENCY ALERT on " + appName;
-    } else if (isSeriousChannel && (isBusinessSerious || (hasPhone && text.length >= 8))) {
+    } else if (isHumanChat && (isBusinessSerious || (hasPhone && text.length >= 8))) {
       bucket = "VERIFIED";
-      confidence = 95;
+      confidence = 96;
       urgency = 85;
-      reason = "Verified record on " + appName;
-    } else if (isSeriousChannel && isVagueCall) {
+      reason = "Important message on " + appName;
+    } else if (isHumanChat && isVagueCall) {
       bucket = "CHANCE";
-      confidence = 75;
-      urgency = 50;
+      confidence = 90;
+      urgency = 55;
       reason = "Call request on " + appName;
     }
 
-    const newTitle = appName + ": " + sender + (burstCount > 1 ? " (" + burstCount + "x)" : "");
+    const newTitle = appName + ": " + sender;
     const newProof = "Source: " + appName + " | Date: " + nowDate + " | Time: " + nowTime + " | " + reason;
 
-    if (existing) {
-      await env.DB.prepare(
-        "UPDATE truth_queue SET bucket = ?, confidence_pct = ?, title = ?, detail = ?, proof_receipt = ?, urgency_pct = ? WHERE id = ?"
-      ).bind(bucket, confidence, newTitle, text.slice(0, 120) || "Incoming message", newProof, urgency, existing.id).run();
-    } else {
-      await env.DB.prepare(
-        "INSERT INTO truth_queue (topic, bucket, confidence_pct, title, detail, proof_receipt, urgency_pct, is_family) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-      ).bind(client, bucket, confidence, newTitle, text.slice(0, 120) || "Incoming message", newProof, urgency, isFamily).run();
-    }
+    await env.DB.prepare(
+      "INSERT INTO truth_queue (topic, bucket, confidence_pct, title, detail, proof_receipt, urgency_pct, is_family) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+    ).bind(client, bucket, confidence, newTitle, text.slice(0, 140) || "Incoming message", newProof, urgency, isFamily).run();
 
-    return json({ ok: true, bucket, confidence_pct: confidence, urgency_pct: urgency, burstCount, time: nowTime });
+    return json({ ok: true, bucket, confidence_pct: confidence, urgency_pct: urgency, date: nowDate, time: nowTime });
   }
 
   if (path === "/api/state" && request.method === "GET") {
