@@ -75,6 +75,9 @@
       <button onclick="runGuard(false)" style="padding:6px;border-radius:8px;background:#212121;color:#FCA5A5;font-size:11px;">Guard Test</button>
       <button onclick="clearLiveData()" style="padding:6px;border-radius:8px;background:rgba(127,29,29,0.5);border:1px solid rgba(153,27,27,0.6);color:#FCA5A5;font-size:11px;">Clear Old Data</button>
     </div>
+    <div style="margin-top:8px;">
+      <button onclick="openContacts()" style="width:100%;padding:8px;border-radius:8px;background:#212121;border:1px solid rgba(255,255,255,0.12);color:#FBBF24;font-size:12px;font-weight:500;">Saved Contacts</button>
+    </div>
   </div>
 
   <!-- Main Content -->
@@ -128,6 +131,22 @@
       <div id="pinScreen" style="font-size:24px;letter-spacing:0.4em;font-family:monospace;color:#FFFFFF;padding:8px;background:#0D0D0D;border-radius:12px;border:1px solid rgba(255,255,255,0.1);margin-bottom:12px;">----</div>
       <div id="pad" style="margin-bottom:10px;"></div>
       <button onclick="closePin()" style="background:transparent;font-size:12px;color:#8E8EA0;">Cancel</button>
+    </div>
+  </div>
+
+  <!-- Saved Contacts Modal -->
+  <div id="contactsModal" class="hidden" style="position:fixed;inset:0;background:rgba(0,0,0,0.88);z-index:45;display:flex;align-items:center;justify-content:center;padding:16px;">
+    <div style="background:#171717;border:1px solid rgba(255,255,255,0.15);border-radius:16px;padding:18px;width:320px;max-height:80vh;display:flex;flex-direction:column;gap:12px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <span style="font-size:14px;font-weight:600;color:#FFFFFF;">Saved Contacts</span>
+        <button onclick="closeContacts()" style="background:transparent;color:#8E8EA0;font-size:16px;">✕</button>
+      </div>
+      <div style="display:flex;gap:6px;">
+        <input id="cNameInput" type="text" placeholder="Name" style="flex:1;min-width:0;padding:8px 10px;border-radius:8px;background:#0D0D0D;border:1px solid rgba(255,255,255,0.12);color:#FFFFFF;font-size:12px;outline:none;" />
+        <input id="cPhoneInput" type="tel" maxlength="10" placeholder="10 digits" style="width:105px;padding:8px 10px;border-radius:8px;background:#0D0D0D;border:1px solid rgba(255,255,255,0.12);color:#FFFFFF;font-size:12px;outline:none;" />
+        <button onclick="addContactManual()" style="padding:8px 12px;border-radius:8px;background:#FFFFFF;color:#0D0D0D;font-size:12px;font-weight:600;">Save</button>
+      </div>
+      <div id="contactsList" style="overflow-y:auto;flex:1;display:flex;flex-direction:column;gap:8px;max-height:260px;"></div>
     </div>
   </div>
 
