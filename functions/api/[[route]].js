@@ -107,13 +107,15 @@ export async function onRequest(context) {
     }
   }
 
-  if (path === "/api/tts" && request.method === "POST") {
+    if (path === "/api/tts" && request.method === "POST") {
     const body = await request.json();
-    const text = String(body.text || "").trim();
-    const voiceLang = String(body.voiceLang || "en").toLowerCase();
+    const rawText = String(body.text || "").trim();
+    const voiceLang = String(body.voiceLang || "en").trim();
     if (!env.ELEVENLABS_API_KEY) {
       return json({ fallback: true, reason: "Missing ELEVENLABS_API_KEY" }, 400);
     }
+
+    const localizedText = await localizeReply(rawText, voiceLang);
 
     const voiceId = /^hi$|hindi/i.test(voiceLang)
       ? "pFZP5JQG7iQjIQuC4Bku"
@@ -124,7 +126,7 @@ export async function onRequest(context) {
     const apiHost = ["api", "elevenlabs", "io"].join(".");
     const base = ["https:/", apiHost, "v1", "text-to-speech", voiceId, "stream"].join("/");
     const ttsUrl = base + "?optimize_streaming_latency=2&output_format=mp3_44100_128";
-    const cleanSpeech = text
+    const cleanSpeech = localizedText
       .replace(/\bAmma\b/gi, "Umma")
       .replace(/\(Family VIP\)/gi, "")
       .replace(/\bmsg\b/gi, "message")
@@ -155,6 +157,7 @@ export async function onRequest(context) {
       headers: { "Content-Type": "audio/mpeg", "Cache-Control": "no-store" }
     });
   }
+
 
   if (path === "/api/unlock" && request.method === "POST") {
     const body = await request.json();
