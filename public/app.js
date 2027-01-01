@@ -6,14 +6,15 @@ let vipWatchList = JSON.parse(localStorage.getItem("gnvox_vip_watch") || "[]");
 let autoCallBackList = JSON.parse(localStorage.getItem("gnvox_autocallback") || "[]");
 let blockedCallersList = JSON.parse(localStorage.getItem("gnvox_blocked_callers") || "[]");
 let lastAnnouncedId = Number(localStorage.getItem("gnvox_last_urgent_id") || "0");
-let activeRepeatAlertText = localStorage.getItem("gnvox_repeat_alert") || "";
+let lastVerifiedFact = localStorage.getItem("gnvox_last_fact") || "";
 let repeatAlertTimer = null;
-let lastVerifiedFact = "";
+let activeRepeatMsg = "";
+let awaitingUpdateReply = false;
 let awaitingNewName = false;
 let aideName = localStorage.getItem("gnvox_aide_name") || "Aide";
 let myPinCode = "";
 let mode = new URLSearchParams(window.location.search).get("client") || "live";
-let currentAppFilter = "ALL";
+let activeAppFilter = unlocked ? "ALL" : "BLOCKED";
 let allItems = [];
 let voiceText = "";
 let lastSpoken = "";
@@ -56,25 +57,27 @@ function syncNativeWatchlist() {
 }
 
 function startRepeatingAlert(msg) {
-  activeRepeatAlertText = msg;
-  localStorage.setItem("gnvox_repeat_alert", msg);
+  activeRepeatMsg = msg;
+  voiceText = msg;
+  const box = document.getElementById("voiceBox");
+  if (box) box.textContent = msg;
   const banner = document.getElementById("alertBanner");
   const bTxt = document.getElementById("alertBannerText");
   if (banner) banner.classList.remove("hidden");
-  if (bTxt) bTxt.textContent = msg;
+  if (bTxt) bTxt.textContent = "Repeating every 5 mins until turned off";
+  speakAuto(true);
+
   if (repeatAlertTimer) clearInterval(repeatAlertTimer);
   repeatAlertTimer = setInterval(function () {
-    if (!activeRepeatAlertText) return;
-    voiceText = "Reminder! " + activeRepeatAlertText;
-    const box = document.getElementById("voiceBox");
+    if (!activeRepeatMsg) return;
+    voiceText = "Reminder: " + activeRepeatMsg;
     if (box) box.textContent = voiceText;
     speakAuto(true);
   }, 5 * 60 * 1000);
 }
 
-function stopRepeatingAlert(announce) {
-  activeRepeatAlertText = "";
-  localStorage.removeItem("gnvox_repeat_alert");
+function stopRepeatingAlert() {
+  activeRepeatMsg = "";
   if (repeatAlertTimer) {
     clearInterval(repeatAlertTimer);
     repeatAlertTimer = null;
@@ -82,17 +85,10 @@ function stopRepeatingAlert(announce) {
   const banner = document.getElementById("alertBanner");
   if (banner) banner.classList.add("hidden");
   try {
-    if (window.AndroidBridge && window.AndroidBridge.stopNativeAlert) {
-      window.AndroidBridge.stopNativeAlert();
+    if (window.AndroidBridge && window.AndroidBridge.stopRepeatAlert) {
+      window.AndroidBridge.stopRepeatAlert();
     }
   } catch (e) {}
-  if (announce) {
-    const msg = "Repeating alert turned off, boss.";
-    voiceText = msg;
-    const box = document.getElementById("voiceBox");
-    if (box) box.textContent = msg;
-    speakAuto(true);
-  }
 }
 
 function checkLateNightCare() {
@@ -173,28 +169,17 @@ function afterSpeechEnds() {
 }
 
 function fallbackSpeak(text) {
-  if (!text) {
+  if (!("speechSynthesis" in window) || !text) {
     afterSpeechEnds();
     return;
   }
-  if ("speechSynthesis" in window) {
-    try {
-      window.speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(text);
-      u.rate = 0.98;
-      u.pitch = 1.0;
-      u.onend = afterSpeechEnds;
-      u.onerror = afterSpeechEnds;
-      window.speechSynthesis.speak(u);
-      return;
-    } catch (e) {}
-  }
-  try {
-    if (window.AndroidBridge && window.AndroidBridge.speakNative) {
-      window.AndroidBridge.speakNative(text);
-    }
-  } catch (e) {}
-  afterSpeechEnds();
+  window.speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.rate = 0.98;
+  u.pitch = 1.0;
+  u.onend = afterSpeechEnds;
+  u.onerror = afterSpeechEnds;
+  window.speechSynthesis.speak(u);
 }
 
 function playBlobUrl(audioUrl) {
@@ -221,6 +206,15 @@ async function speakAuto(force) {
   if (!force && voiceText === lastSpoken) return;
   lastSpoken = voiceText;
   isSpeaking = true;
+
+  if (window.AndroidBridge && window.AndroidBridge.speakNative) {
+    setStatus("● Speaking", false);
+    try {
+      window.AndroidBridge.speakNative(voiceText);
+      setTimeout(afterSpeechEnds, Math.min(8000, Math.max(2000, voiceText.length * 65)));
+      return;
+    } catch (e) {}
+  }
 
   if (audioCache[voiceText]) {
     return playBlobUrl(audioCache[voiceText]);
@@ -249,10 +243,11 @@ async function speakAuto(force) {
 function sealChatNow(customMsg) {
   unlocked = false;
   localStorage.setItem("gnvox_locked", "1");
+  awaitingUpdateReply = false;
   awaitingNewName = false;
-  currentAppFilter = "BLOCKED";
+  activeAppFilter = "BLOCKED";
   updateHeaderBadges();
-  const msg = customMsg || "Understood boss. Private records are permanently sealed until you speak or enter your 4-digit code.";
+  const msg = customMsg || "Understood boss. Chat locked and private records remain sealed even if you close the app.";
   voiceText = msg;
   const box = document.getElementById("voiceBox");
   if (box) box.textContent = msg;
@@ -302,29 +297,66 @@ function extractPinFromSpeech(raw) {
 
 function isLockCommand(raw) {
   const lower = raw.toLowerCase();
-  if (/set|change|new|code|pin|name/.test(lower)) return false;
+  if (/set|change|new|code|pin|name|unblock/.test(lower)) return false;
   return /\b(lock|locked|log|look|lok|seal|sealed)\b|ലോക്ക്|ചാറ്റ് ലോക്ക്|लॉक/.test(lower);
 }
 
 function triggerMultilingualLock(raw) {
   let lockMsg = "Understood boss. Chat locked and private records remain sealed even if you close the app.";
   if (/[\u0D00-\u0D7F]/.test(raw)) {
-    lockMsg = "ശരി ബോസ്, ചാറ്റ് ലോക്ക് ചെയ്തു. കോഡ് നൽകാതെ ഇത് തുറക്കില്ല.";
+    lockMsg = "ശരി ബോസ്, ചാറ്റ് ലോക്ക് ചെയ്തു. വിവരങ്ങൾ ഇപ്പോൾ സുരക്ഷിതമാണ്.";
   } else if (/[\u0900-\u097F]/.test(raw)) {
-    lockMsg = "ठीक है बॉस, चैट लॉक कर दी गई है। बिना कोड के यह नहीं खुलेगी।";
+    lockMsg = "ठीक है बॉस, चैट लॉक कर दी गई है। निजी रिकॉर्ड अब सुरक्षित हैं।";
   }
   sealChatNow(lockMsg);
+}
+
+function openExternalTarget(urlStr) {
+  if (window.AndroidBridge && window.AndroidBridge.openUrl) {
+    window.AndroidBridge.openUrl(urlStr);
+  } else {
+    window.open(urlStr, "_blank");
+  }
 }
 
 function openWhatsAppChat(phone10, msgText) {
   const waHost = ["wa", "me"].join(".");
   const waUrl = ["https:/", waHost, "91" + phone10].join("/") + "?text=" + encodeURIComponent(msgText || "");
-  window.open(waUrl, "_blank");
+  openExternalTarget(waUrl);
 }
-
 function tryVoiceCall(raw) {
   const lower = raw.toLowerCase();
   const contacts = JSON.parse(localStorage.getItem("gnvox_contacts") || "{}");
+
+  const schedCallMatch = raw.match(/(?:call|dial|ring)\s+([a-zA-Z\u0D00-\u0D7F\u0900-\u097F\s]{2,20}?)\s+(?:at|in)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?/i);
+  if (schedCallMatch) {
+    const person = schedCallMatch[1].trim();
+    const cKey = normalizeContactKey(person);
+    if (!contacts[cKey]) {
+      localStorage.setItem("gnvox_pending_contact", person);
+      const msg = "Boss, save " + person + "'s 10-digit number first so I can schedule the call.";
+      voiceText = msg;
+      const box = document.getElementById("voiceBox");
+      if (box) box.textContent = msg;
+      speakAuto(true);
+      return true;
+    }
+    let hr = parseInt(schedCallMatch[2], 10);
+    const min = schedCallMatch[3] ? parseInt(schedCallMatch[3], 10) : 0;
+    const mer = (schedCallMatch[4] || "").replace(/\./g, "").toLowerCase();
+    if (mer === "pm" && hr < 12) hr += 12;
+    if (mer === "am" && hr === 12) hr = 0;
+    const labelTime = schedCallMatch[2] + ":" + String(min).padStart(2, "0") + (mer ? (" " + mer.toUpperCase()) : "");
+    const msg = "Scheduled call to " + person + " at " + labelTime + ", boss. I will dial automatically even if the app is closed.";
+    voiceText = msg;
+    const box = document.getElementById("voiceBox");
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    if (window.AndroidBridge && window.AndroidBridge.scheduleCall) {
+      window.AndroidBridge.scheduleCall(contacts[cKey], hr, min);
+    }
+    return true;
+  }
 
   const saveMatch = raw.match(/(?:save|say|set|add|store)\s+([a-zA-Z\u0D00-\u0D7F\u0900-\u097F\s]{2,20}?)(?:'s)?\s*(?:number|phone|contact)?\s*(?:is|as|to)?\s*(\+?\d[\d\s-]{8,14})/i);
   if (saveMatch) {
@@ -418,54 +450,6 @@ function tryVoiceCall(raw) {
     return true;
   }
 
-  const schedCallMatch = raw.match(/(?:call|dial|ring)\s+([a-zA-Z\u0D00-\u0D7F\u0900-\u097F\s]{2,20}?)\s+(?:at|in)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?/i);
-  if (schedCallMatch) {
-    const person = schedCallMatch[1].trim();
-    const cKey = normalizeContactKey(person);
-    const savedNum = contacts[cKey];
-    if (!savedNum) {
-      localStorage.setItem("gnvox_pending_contact", person);
-      const msg = "Boss, save " + person + "'s 10-digit number first so I can call them automatically at " + schedCallMatch[2] + ".";
-      voiceText = msg;
-      const box = document.getElementById("voiceBox");
-      if (box) box.textContent = msg;
-      speakAuto(true);
-      return true;
-    }
-    let hr = parseInt(schedCallMatch[2], 10);
-    const min = schedCallMatch[3] ? parseInt(schedCallMatch[3], 10) : 0;
-    const mer = (schedCallMatch[4] || "").replace(/\./g, "").toLowerCase();
-    if (mer === "pm" && hr < 12) hr += 12;
-    if (mer === "am" && hr === 12) hr = 0;
-    const now = new Date();
-    const target = new Date();
-    target.setHours(hr, min, 0, 0);
-    if (target.getTime() <= now.getTime()) target.setDate(target.getDate() + 1);
-    const delayMs = target.getTime() - now.getTime();
-    const labelTime = schedCallMatch[2] + ":" + String(min).padStart(2, "0") + (mer ? (" " + mer.toUpperCase()) : "");
-
-    try {
-      if (window.AndroidBridge && window.AndroidBridge.scheduleNativeCall) {
-        window.AndroidBridge.scheduleNativeCall(savedNum, person, target.getTime());
-      }
-    } catch (e) {}
-
-    setTimeout(function () {
-      voiceText = "Boss, placing your scheduled call to " + person + " now.";
-      const box = document.getElementById("voiceBox");
-      if (box) box.textContent = voiceText;
-      speakAuto(true);
-      setTimeout(function () { window.location.href = "tel:+91" + savedNum; }, 1000);
-    }, delayMs);
-
-    const msg = "Scheduled call to " + person + " at " + labelTime + ", boss. I will dial automatically at that exact time.";
-    voiceText = msg;
-    const box = document.getElementById("voiceBox");
-    if (box) box.textContent = msg;
-    speakAuto(true);
-    return true;
-  }
-
   if (!/\b(call|dial|ring|വിളിക്കൂ|കോൾ|कॉल)\b/.test(lower)) return false;
   if (/if\s+any\s+urgent|msg\s+or\s+call|notify|alert|when\s+he\s+call|when\s+she\s+call|when\s+they\s+call|block|unblock/.test(lower)) return false;
 
@@ -545,20 +529,6 @@ async function handleVoiceCommand(spoken) {
   const lower = text.toLowerCase();
   const box = document.getElementById("voiceBox");
 
-  if (!unlocked) {
-    const sealedMsg = "Chat is locked, boss. Speak or enter your 4-digit PIN to unlock first.";
-    voiceText = sealedMsg;
-    if (box) box.textContent = sealedMsg;
-    speakAuto(true);
-    openPin();
-    return;
-  }
-
-  if (/\b(turn\s+off\s+alert|stop\s+alert|dismiss\s+alert|cancel\s+alert|stop\s+repeating)\b/.test(lower)) {
-    stopRepeatingAlert(true);
-    return;
-  }
-
   if (wakePresent && /\b(active|activate|mic on|turn on|wake up|start|ആക്ടിവേറ്റ്|ഓൺ|चालू)\b/.test(lower) && !/sleep|alarm|wifi|hotspot|bluetooth/.test(lower)) {
     voiceEnabled = true;
     updateHeaderBadges();
@@ -570,7 +540,46 @@ async function handleVoiceCommand(spoken) {
     return;
   }
 
-  if (/\b(turn off|switch off|go off|deactivate|stop listening|mic off|ഓഫ്|ബന്ദ്|बंद करो)\b/.test(lower) && !/sleep|alarm|alert|wifi|hotspot|bluetooth/.test(lower)) {
+  const timerMatch = lower.match(/(?:remind\s+me\s+in|set\s+(?:a\s+)?timer\s+(?:for\s+)?)\s*(\d+)\s*(second|seconds|sec|minute|minutes|min|mins|hour|hours|hr)\s*(?:to\s+(.+))?/i);
+  if (timerMatch) {
+    const num = parseInt(timerMatch[1], 10);
+    const unit = timerMatch[2].toLowerCase();
+    const taskLabel = (timerMatch[3] || "GN-VOX Reminder").trim();
+    const secs = unit.startsWith("hour") || unit.startsWith("hr") ? num * 3600 : unit.startsWith("min") ? num * 60 : num;
+    const msg = "Setting a " + num + " " + unit + " reminder for " + taskLabel + ", boss.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(function () {
+      if (window.AndroidBridge && window.AndroidBridge.setTimer) {
+        window.AndroidBridge.setTimer(secs, taskLabel);
+      }
+    }, 800);
+    return;
+  }
+
+  const exactRemindMatch = lower.match(/remind\s+(?:me\s+)?(?:at\s+|in\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?\s*(?:to\s+(.+))?/i);
+  if (exactRemindMatch) {
+    let hr = parseInt(exactRemindMatch[1], 10);
+    const min = exactRemindMatch[2] ? parseInt(exactRemindMatch[2], 10) : 0;
+    const mer = (exactRemindMatch[3] || "").replace(/\./g, "").toLowerCase();
+    const taskLabel = (exactRemindMatch[4] || "GN-VOX Reminder").trim();
+    if (mer === "pm" && hr < 12) hr += 12;
+    if (mer === "am" && hr === 12) hr = 0;
+    const labelTime = exactRemindMatch[1] + ":" + String(min).padStart(2, "0") + (mer ? (" " + mer.toUpperCase()) : "");
+    const msg = "Setting a reminder at " + labelTime + " for " + taskLabel + ", boss.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(function () {
+      if (window.AndroidBridge && window.AndroidBridge.setAlarm) {
+        window.AndroidBridge.setAlarm(hr, min, taskLabel);
+      }
+    }, 800);
+    return;
+  }
+
+  if (/\b(turn off|switch off|go off|deactivate|stop listening|mic off|ഓഫ്|ബന്ദ്|बंद करो)\b/.test(lower) && !/sleep|alarm|alert|remind|timer/.test(lower)) {
     if (isRecording && mediaRec) {
       try { mediaRec.stop(); } catch (e) {}
     }
@@ -581,7 +590,7 @@ async function handleVoiceCommand(spoken) {
     return;
   }
 
-  if (awaitingNewName) {
+  if (awaitingNewName && unlocked) {
     awaitingNewName = false;
     const cleanNew = text.replace(/^(?:your\s+name\s+is|call\s+you|it\s+is|make\s+it|new\s+name\s+is)\s+/i, "").replace(/[^a-zA-Z\u0D00-\u0D7F\u0900-\u097F]/g, "").trim();
     if (cleanNew.length >= 2) {
@@ -589,7 +598,150 @@ async function handleVoiceCommand(spoken) {
     }
   }
 
+  awaitingUpdateReply = false;
   if (box) box.textContent = "“" + rawText + "”";
+
+  if (/\b(turn off|stop|cancel|clear|dismiss)\s+(?:all\s+)?(?:alert|alerts|notification|notifications)\b/.test(lower)) {
+    notifyUrgentLive = false;
+    vipWatchList = [];
+    autoCallBackList = [];
+    localStorage.removeItem("gnvox_vip_watch");
+    localStorage.removeItem("gnvox_autocallback");
+    stopRepeatingAlert();
+    syncNativeWatchlist();
+    const msg = "Repeating alerts and watchlists turned off, boss.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    return;
+  }
+
+  if (/\b(turn off|dismiss|stop|cancel)\s+(?:the\s+|my\s+)?alarm\b/.test(lower)) {
+    const msg = "Turning off your active alarm now, boss.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(function () {
+      if (window.AndroidBridge && window.AndroidBridge.dismissAlarm) {
+        window.AndroidBridge.dismissAlarm();
+      }
+    }, 700);
+    return;
+  }
+
+  const alarmMatch = lower.match(/(?:wake\s+(?:me\s+)?up|walk\s+up\s+me|set\s+(?:an\s+)?alarm|turn\s+on\s+alarm)\s+(?:at\s+|in\s+|for\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?/i);
+  if (alarmMatch) {
+    let hr = parseInt(alarmMatch[1], 10);
+    const min = alarmMatch[2] ? parseInt(alarmMatch[2], 10) : 0;
+    const mer = (alarmMatch[3] || "").replace(/\./g, "").toLowerCase();
+    if (mer === "pm" && hr < 12) hr += 12;
+    if (mer === "am" && hr === 12) hr = 0;
+    const labelTime = alarmMatch[1] + ":" + String(min).padStart(2, "0") + (mer ? (" " + mer.toUpperCase()) : "");
+    const msg = "Setting your alarm for " + labelTime + ", boss.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(function () {
+      if (window.AndroidBridge && window.AndroidBridge.setAlarm) {
+        window.AndroidBridge.setAlarm(hr, min, "GN-VOX Alarm");
+      }
+    }, 800);
+    return;
+  }
+
+  const settingMatch = lower.match(/\b(wi-?fi|bluetooth|hotspot|silent|sound)\b/);
+  if (settingMatch && /\b(turn on|turn off|open|enable|disable|settings)\b/.test(lower)) {
+    const kind = settingMatch[1].replace("-", "");
+    const msg = "Opening " + kind + " controls now, boss.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(function () {
+      if (window.AndroidBridge && window.AndroidBridge.openSetting) {
+        window.AndroidBridge.openSetting(kind);
+      }
+    }, 700);
+    return;
+  }
+
+  const mapNavMatch = rawText.match(/(?:open\s+google\s+maps?\s*(?:to|for)?|navigate\s+to|directions\s+to|route\s+to)\s+(.+)/i);
+  if (mapNavMatch) {
+    const place = mapNavMatch[1].trim();
+    const msg = "Opening Google Maps navigation to " + place + ", boss.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(function () {
+      const mHost = ["www", "google", "com"].join(".");
+      openExternalTarget(["https:/", mHost, "maps", "dir", ""].join("/") + "?api=1&destination=" + encodeURIComponent(place));
+    }, 800);
+    return;
+  }
+
+  if (/\bopen\s+google\s+maps?\b/.test(lower)) {
+    const msg = "Opening Google Maps now, boss.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(function () {
+      if (window.AndroidBridge && window.AndroidBridge.openApp) {
+        window.AndroidBridge.openApp("com.google.android.apps.maps");
+      }
+    }, 700);
+    return;
+  }
+
+  const locateMatch = rawText.match(/\blocate\s+([a-zA-Z\u0D00-\u0D7F\u0900-\u097F\s]{2,20})/i);
+  if (locateMatch) {
+    const person = locateMatch[1].trim();
+    const contacts = JSON.parse(localStorage.getItem("gnvox_contacts") || "{}");
+    const cKey = normalizeContactKey(person);
+    if (contacts[cKey]) {
+      const msg = "Opening WhatsApp with " + person + " so you can request or view live location, boss.";
+      voiceText = msg;
+      if (box) box.textContent = msg;
+      speakAuto(true);
+      setTimeout(function () { openWhatsAppChat(contacts[cKey], "Please share your live location."); }, 800);
+      return;
+    }
+    const msg = "Opening Google Maps to search for " + person + ", boss.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(function () {
+      const mHost = ["www", "google", "com"].join(".");
+      openExternalTarget(["https:/", mHost, "maps", "search", ""].join("/") + "?api=1&query=" + encodeURIComponent(person));
+    }, 800);
+    return;
+  }
+
+  const ytMatch = rawText.match(/play\s+(.+?)\s+(?:in|on)\s+youtube/i);
+  if (ytMatch) {
+    const vidQuery = ytMatch[1].trim();
+    const msg = "Playing " + vidQuery + " on YouTube now, boss.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(function () {
+      const yHost = ["www", "youtube", "com"].join(".");
+      openExternalTarget(["https:/", yHost, "results"].join("/") + "?search_query=" + encodeURIComponent(vidQuery));
+    }, 800);
+    return;
+  }
+
+  const spotifyMatch = rawText.match(/play\s+(.+?)(?:\s+(?:in|on)\s+spotify)?$/i);
+  if (spotifyMatch && !/youtube|video/.test(lower)) {
+    const songQuery = spotifyMatch[1].trim();
+    const msg = "Playing " + songQuery + " on Spotify now, boss.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(function () {
+      const spHost = ["open", "spotify", "com"].join(".");
+      openExternalTarget(["https:/", spHost, "search", encodeURIComponent(songQuery)].join("/"));
+    }, 800);
+    return;
+  }
 
   const unblockMatch = text.match(/\bunblock\s+(?:this\s+number\s+|number\s+|caller\s+)?([a-zA-Z0-9+\s]{2,24}?)(?:\s+calls?)?$/i);
   if (unblockMatch) {
@@ -630,59 +782,10 @@ async function handleVoiceCommand(spoken) {
       localStorage.setItem("gnvox_blocked_callers", JSON.stringify(blockedCallersList));
     }
     syncNativeWatchlist();
-    const msg = "Blocked calls from " + rawTarget + ", boss. Any incoming call from " + rawTarget + " will be rejected automatically.";
+    const msg = "Blocked calls from " + rawTarget + ", boss. Incoming calls from " + rawTarget + " will be rejected automatically.";
     voiceText = msg;
     if (box) box.textContent = msg;
     speakAuto(true);
-    return;
-  }
-
-  if (/\b(turn\s+off|dismiss|cancel|stop)\s+(?:the\s+|my\s+)?alarm\b/.test(lower)) {
-    const msg = "Dismissing your active alarm now, boss.";
-    voiceText = msg;
-    if (box) box.textContent = msg;
-    speakAuto(true);
-    setTimeout(function () {
-      if (window.AndroidBridge && window.AndroidBridge.dismissAlarm) {
-        window.AndroidBridge.dismissAlarm();
-      }
-    }, 700);
-    return;
-  }
-
-  const timerMatch = lower.match(/\b(?:remind\s+me\s+in|set\s+(?:a\s+)?timer\s+for)\s+(\d{1,3})\s*(?:min|mins|minute|minutes)\b(?:\s+to\s+(.+))?/i);
-  if (timerMatch) {
-    const mins = parseInt(timerMatch[1], 10);
-    const taskLabel = (timerMatch[2] || "GN-VOX Reminder").trim();
-    const msg = "Setting a " + mins + "-minute timer for " + taskLabel + ", boss.";
-    voiceText = msg;
-    if (box) box.textContent = msg;
-    speakAuto(true);
-    setTimeout(function () {
-      if (window.AndroidBridge && window.AndroidBridge.setTimer) {
-        window.AndroidBridge.setTimer(mins * 60, taskLabel);
-      }
-    }, 700);
-    return;
-  }
-
-  const alarmMatch = lower.match(/(?:wake\s+(?:me\s+)?up|walk\s+up\s+me|set\s+(?:an\s+)?alarm)\s+(?:at\s+|in\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?/i);
-  if (alarmMatch) {
-    let hr = parseInt(alarmMatch[1], 10);
-    const min = alarmMatch[2] ? parseInt(alarmMatch[2], 10) : 0;
-    const mer = (alarmMatch[3] || "").replace(/\./g, "").toLowerCase();
-    if (mer === "pm" && hr < 12) hr += 12;
-    if (mer === "am" && hr === 12) hr = 0;
-    const labelTime = alarmMatch[1] + ":" + String(min).padStart(2, "0") + (mer ? (" " + mer.toUpperCase()) : "");
-    const msg = "Setting your wake-up alarm for " + labelTime + ", boss.";
-    voiceText = msg;
-    if (box) box.textContent = msg;
-    speakAuto(true);
-    setTimeout(function () {
-      if (window.AndroidBridge && window.AndroidBridge.setAlarm) {
-        window.AndroidBridge.setAlarm(hr, min, "GN-VOX Wake Up");
-      }
-    }, 800);
     return;
   }
 
@@ -711,95 +814,6 @@ async function handleVoiceCommand(spoken) {
     return;
   }
 
-  const ytMatch = rawText.match(/play\s+(.+?)\s+(?:in|on)\s+youtube/i);
-  if (ytMatch) {
-    const vidQuery = ytMatch[1].trim();
-    const msg = "Opening YouTube to play " + vidQuery + ", boss.";
-    voiceText = msg;
-    if (box) box.textContent = msg;
-    speakAuto(true);
-    setTimeout(function () {
-      if (window.AndroidBridge && window.AndroidBridge.playYouTube) {
-        window.AndroidBridge.playYouTube(vidQuery);
-      } else {
-        const ytHost = ["www", "youtube", "com"].join(".");
-        window.open(["https:/", ytHost, "results?search_query=" + encodeURIComponent(vidQuery)].join("/"), "_blank");
-      }
-    }, 800);
-    return;
-  }
-
-  const spotifyMatch = rawText.match(/play\s+(.+?)(?:\s+(?:in|on)\s+spotify)?$/i);
-  if (spotifyMatch && !/youtube|alarm|game/i.test(rawText)) {
-    const songQuery = spotifyMatch[1].trim();
-    const msg = "Opening Spotify to play " + songQuery + ", boss.";
-    voiceText = msg;
-    if (box) box.textContent = msg;
-    speakAuto(true);
-    setTimeout(function () {
-      if (window.AndroidBridge && window.AndroidBridge.playSpotify) {
-        window.AndroidBridge.playSpotify(songQuery);
-      } else {
-        const spHost = ["open", "spotify", "com"].join(".");
-        window.open(["https:/", spHost, "search", encodeURIComponent(songQuery)].join("/"), "_blank");
-      }
-    }, 800);
-    return;
-  }
-
-  const locateMatch = text.match(/\b(?:locate|find\s+location\s+of|where\s+is)\s+([a-zA-Z\u0D00-\u0D7F\u0900-\u097F\s]{2,20})/i);
-  if (locateMatch) {
-    const who = locateMatch[1].trim();
-    const contacts = JSON.parse(localStorage.getItem("gnvox_contacts") || "{}");
-    const cKey = normalizeContactKey(who);
-    if (contacts[cKey]) {
-      const msg = "Opening WhatsApp with " + who + " to check or request live location, boss.";
-      voiceText = msg;
-      if (box) box.textContent = msg;
-      speakAuto(true);
-      setTimeout(function () { openWhatsAppChat(contacts[cKey], "Hey, please share your live location."); }, 800);
-      return;
-    }
-    const msg = "Opening Google Maps to search for " + who + ", boss.";
-    voiceText = msg;
-    if (box) box.textContent = msg;
-    speakAuto(true);
-    setTimeout(function () {
-      window.open("https://google.com" + encodeURIComponent(who), "_blank");
-    }, 800);
-    return;
-  }
-
-  const mapsMatch = lower.match(/\b(?:open\s+)?(?:google\s+)?maps?\b(?:\s+(?:to|for)\s+(.+))?/i);
-  if (mapsMatch) {
-    const dest = (mapsMatch[1] || "").trim();
-    const msg = dest ? ("Opening Google Maps navigation to " + dest + ", boss.") : "Opening Google Maps now, boss.";
-    voiceText = msg;
-    if (box) box.textContent = msg;
-    speakAuto(true);
-    setTimeout(function () {
-      if (dest) {
-        window.open("https://google.com" + encodeURIComponent(dest), "_blank");
-      } else if (window.AndroidBridge && window.AndroidBridge.openApp) {
-        window.AndroidBridge.openApp("com.google.android.apps.maps");
-      }
-    }, 700);
-    return;
-  }
-
-  if (/\b(wifi|wi-fi|hotspot|bluetooth|settings|silent\s+mode)\b/.test(lower)) {
-    const msg = "Opening phone connectivity settings now, boss.";
-    voiceText = msg;
-    if (box) box.textContent = msg;
-    speakAuto(true);
-    setTimeout(function () {
-      if (window.AndroidBridge && window.AndroidBridge.openSettings) {
-        window.AndroidBridge.openSettings(lower);
-      }
-    }, 700);
-    return;
-  }
-
   const storyWatchMatch = text.match(/(?:alert|notify|open|show)\s+(?:me\s+)?(?:if|when)\s+([a-zA-Z\u0D00-\u0D7F\u0900-\u097F\s]{2,24}?)\s+(?:upload|uploads|post|posts|put)\s+(?:any\s+)?(?:instagram|insta|whatsapp|whats\s*app)?\s*(?:story|status)/i);
   if (storyWatchMatch) {
     const person = storyWatchMatch[1].trim();
@@ -808,7 +822,7 @@ async function handleVoiceCommand(spoken) {
       localStorage.setItem("gnvox_vip_watch", JSON.stringify(vipWatchList));
     }
     syncNativeWatchlist();
-    const msg = "Story watch armed for " + person + ", boss. I will automatically open Instagram or WhatsApp and alert you when " + person + " posts a story.";
+    const msg = "Story watch armed for " + person + ", boss. I will automatically open Instagram or WhatsApp and repeat alerts every 5 minutes until you open the app.";
     voiceText = msg;
     if (box) box.textContent = msg;
     speakAuto(true);
@@ -824,23 +838,8 @@ async function handleVoiceCommand(spoken) {
     speakAuto(true);
     setTimeout(function () {
       const igHost = ["instagram", "com"].join(".");
-      window.open(["https:/", igHost, encodeURIComponent(handle)].join("/"), "_blank");
+      openExternalTarget(["https:/", igHost, encodeURIComponent(handle)].join("/"));
     }, 800);
-    return;
-  }
-
-  if (/\b(stop|clear|cancel)\s+(?:all\s+)?(?:alert|alerts|notification|notifications)\b/.test(lower)) {
-    notifyUrgentLive = false;
-    vipWatchList = [];
-    autoCallBackList = [];
-    localStorage.removeItem("gnvox_vip_watch");
-    localStorage.removeItem("gnvox_autocallback");
-    syncNativeWatchlist();
-    stopRepeatingAlert(false);
-    const msg = "All voice alerts and auto-callbacks turned off, boss.";
-    voiceText = msg;
-    if (box) box.textContent = msg;
-    speakAuto(true);
     return;
   }
 
@@ -855,7 +854,7 @@ async function handleVoiceCommand(spoken) {
     const maxId = allItems.reduce((mx, it) => Math.max(mx, Number(it.id) || 0), lastAnnouncedId);
     lastAnnouncedId = maxId;
     localStorage.setItem("gnvox_last_urgent_id", String(lastAnnouncedId));
-    const msg = "VIP alert set for " + person + ", boss. I will alert you out loud and repeat every 5 minutes until you open the app or say Turn off alert.";
+    const msg = "VIP alert set for " + person + ", boss. I will alert you out loud and repeat every 5 minutes until you open the app or turn off the alert.";
     voiceText = msg;
     if (box) box.textContent = msg;
     speakAuto(true);
@@ -867,14 +866,14 @@ async function handleVoiceCommand(spoken) {
     const maxId = allItems.reduce((mx, it) => Math.max(mx, Number(it.id) || 0), lastAnnouncedId);
     lastAnnouncedId = maxId;
     localStorage.setItem("gnvox_last_urgent_id", String(lastAnnouncedId));
-    const msg = "Understood boss. I will alert you out loud and repeat every 5 minutes until acknowledged whenever a serious message or call arrives.";
+    const msg = "Understood boss. I will alert you out loud and repeat every 5 minutes until acknowledged.";
     voiceText = msg;
     if (box) box.textContent = msg;
     speakAuto(true);
     return;
   }
 
-  if (isLockCommand(text)) {
+  if (unlocked && isLockCommand(text)) {
     triggerMultilingualLock(text);
     return;
   }
@@ -906,7 +905,7 @@ async function handleVoiceCommand(spoken) {
     return;
   }
 
-  if (tryVoiceCall(text)) {
+  if (unlocked && tryVoiceCall(text)) {
     return;
   }
 
@@ -918,7 +917,7 @@ async function handleVoiceCommand(spoken) {
       body: JSON.stringify({ query: text, unlocked: unlocked, mode: mode, lastVerifiedFact: lastVerifiedFact })
     });
     const d = await res.json();
-        if (d.action === "LOCK_CHAT") {
+    if (d.action === "LOCK_CHAT") {
       sealChatNow(d.voice);
       return;
     }
@@ -1228,187 +1227,51 @@ function renderItems() {
   });
 }
 
-async function verifyCode(codeStr) {
-  const res = await fetch(apiPath("unlock"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ code: codeStr, mode: mode })
-  });
-  const d = await res.json();
-  if (d.unlocked) {
-    unlocked = true;
-    localStorage.removeItem("gnvox_locked");
-    awaitingUpdateReply = true;
-    if (d.aideName) {
-      aideName = d.aideName;
-      localStorage.setItem("gnvox_aide_name", aideName);
+function autoLearnContacts(items) {
+  const contacts = JSON.parse(localStorage.getItem("gnvox_contacts") || "{}");
+  let changed = false;
+  items.forEach(function (it) {
+    const senderPart = it.title.replace(/^[^:]+:\s*/, "").replace(/\(\d+x\)/g, "").trim();
+    const phoneMatch = (it.title + " " + it.detail).replace(/\s+/g, "").match(/(?:\+91)?([6-9]\d{9})/);
+    if (phoneMatch && senderPart && !/^\+?\d+$/.test(senderPart)) {
+      const key = normalizeContactKey(senderPart);
+      if (!contacts[key]) {
+        contacts[key] = phoneMatch[1];
+        changed = true;
+      }
     }
-    updateHeaderBadges();
-    closePin();
-    activeAppFilter = "ALL";
-    setAppFilter("ALL");
-    refresh(true);
-  } else {
-    document.getElementById("pinMsg").textContent = d.voice;
-    voiceText = d.voice;
-    speakAuto(true);
-    pin = "";
-    drawPin();
-  }
-}
-
-async function refresh(forceSpeak) {
-  const query = apiPath("state") + "?unlocked=" + (unlocked ? "1" : "0") + "&mode=" + encodeURIComponent(mode);
-  const res = await fetch(query);
-  const d = await res.json();
-  allItems = d.items || [];
-  if (d.aideName) {
-    aideName = d.aideName;
-    localStorage.setItem("gnvox_aide_name", aideName);
-  }
-  if (d.pinCode) {
-    myPinCode = d.pinCode;
-  }
-  updateHeaderBadges();
-  if (!unlocked) activeAppFilter = "BLOCKED";
-
-  if (unlocked && entered && !isSpeaking) {
-    const newMatch = allItems.find(function (it) {
-      if (Number(it.id) <= lastAnnouncedId) return false;
-      const isTrueEmergency = it.urgency_pct >= 95;
-      const isWatchedVip = vipWatchList.some((p) => it.title.toLowerCase().includes(p.toLowerCase()));
-      return isTrueEmergency || isWatchedVip || (notifyUrgentLive && it.urgency_pct >= 85);
-    });
-    if (newMatch) {
-      lastAnnouncedId = Number(newMatch.id);
-      localStorage.setItem("gnvox_last_urgent_id", String(lastAnnouncedId));
-      const tm = newMatch.proof_receipt.match(/Time:\s*([^|]+)/);
-      const when = tm ? tm[1].trim() : "just now";
-      const prefix = newMatch.urgency_pct >= 95 ? "Boss, emergency alert! " : "Boss, alert! ";
-      const alertMsg = prefix + newMatch.title + " at " + when + " saying: " + newMatch.detail + ".";
-      startRepeatingAlert(alertMsg);
-      return;
-    }
-  }
-
-  if (forceSpeak || !voiceText) {
-    voiceText = d.voice;
-    document.getElementById("voiceBox").textContent = d.voice;
-  }
-  document.getElementById("sleepBtn").textContent = d.sleepShield ? "Sleep On" : "Sleep Off";
-  if (forceSpeak) speakAuto(true);
-  setAppFilter(activeAppFilter);
-}
-
-function setMode(m) {
-  mode = m;
-  toggleMenu();
-  refresh(true);
-}
-
-async function clearLiveData() {
-  toggleMenu();
-  const res = await fetch(apiPath("clear"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ mode: mode })
   });
-  const d = await res.json();
-  await refresh(false);
-  if (d.voice) {
-    voiceText = d.voice;
-    document.getElementById("voiceBox").textContent = d.voice;
-    speakAuto(true);
+  if (changed) {
+    localStorage.setItem("gnvox_contacts", JSON.stringify(contacts));
+    syncNativeWatchlist();
   }
 }
 
-async function testBurst(level) {
-  mode = "live";
-  toggleMenu();
-  if (level === "50") {
-    await fetch(apiPath("webhook/notify"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ client: "live", app: "WhatsApp", sender: "Ramesh Kumar", text: "Are you free? Call me" })
-    });
-    activeAppFilter = "WhatsApp";
-  } else {
-    for (let i = 0; i < 3; i++) {
-      await fetch(apiPath("webhook/notify"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ client: "live", app: "WhatsApp", sender: "Amma (Family VIP)", text: "Call me urgent" })
-      });
-    }
-    activeAppFilter = "ALL";
+function openContacts() {
+  const m = document.getElementById("salesMenu");
+  if (m) m.classList.add("hidden");
+  renderContactsList();
+  const modal = document.getElementById("contactsModal");
+  if (modal) modal.classList.remove("hidden");
+}
+
+function closeContacts() {
+  const modal = document.getElementById("contactsModal");
+  if (modal) modal.classList.add("hidden");
+}
+
+function renderContactsList() {
+  const box = document.getElementById("contactsList");
+  if (!box) return;
+  box.innerHTML = "";
+  const contacts = JSON.parse(localStorage.getItem("gnvox_contacts") || "{}");
+  const keys = Object.keys(contacts);
+  if (keys.length === 0) {
+    box.innerHTML = '<div style="text-align:center;font-size:12px;color:#8E8EA0;padding:16px 0;">No saved contacts yet.</div>';
+    return;
   }
-  refresh(true);
-}
-
-function copyText() {
-  navigator.clipboard.writeText(voiceText);
-  setStatus("● Copied", false);
-}
-
-function shareWhatsApp() {
-  const waHost = ["wa", "me"].join(".");
-  const waUrl = ["https:/", waHost].join("/") + "?text=" + encodeURIComponent(voiceText);
-  window.open(waUrl, "_blank");
-}
-
-async function toggleSleep() {
-  await fetch(apiPath("sleep"), { method: "POST" });
-  refresh(true);
-}
-
-async function runGuard(override) {
-  const res = await fetch(apiPath("guard"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ override: override })
-  });
-  const d = await res.json();
-  voiceText = d.msg;
-  document.getElementById("voiceBox").textContent = d.msg;
-  speakAuto(true);
-}
-
-function openPin() {
-  pin = "";
-  drawPin();
-  document.getElementById("pinModal").classList.remove("hidden");
-}
-
-function closePin() {
-  document.getElementById("pinModal").classList.add("hidden");
-}
-
-function drawPin() {
-  document.getElementById("pinScreen").textContent = pin.padEnd(4, "-");
-}
-
-async function tapKey(k) {
-  if (k === "C") {
-    pin = "";
-    return drawPin();
-  }
-  if (pin.length < 4) pin += k;
-  drawPin();
-  if (pin.length === 4) {
-    await verifyCode(pin);
-  }
-}
-
-["1", "2", "3", "4", "5", "6", "7", "8", "9", "C", "0"].forEach(function (k) {
-  const b = document.createElement("button");
-  b.textContent = k;
-  b.onclick = function () { tapKey(k); };
-  document.getElementById("pad").appendChild(b);
-});
-
-setInterval(function () {
-  if (entered && !isRecording && !isSpeaking) refresh(false);
-}, 4000);
-
-refresh(false);
-
+  keys.forEach(function (k) {
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;align-items:center;justify-content:space-between;padding:8px 10px;border-radius:10px;background:#0D0D0D;border:1px solid rgba(255,255,255,0.08);";
+    const label = k.charAt(0).toUpperCase() + k.slice(1);
+    row.innerHTML = '<div><div style="font-size:13px;color:#FFFFFF;
