@@ -81,14 +81,28 @@ export async function onRequest(context) {
   if (path === "/api/tts" && request.method === "POST") {
     const body = await request.json();
     const text = String(body.text || "").trim();
+    const voiceLang = String(body.voiceLang || "en").toLowerCase();
     if (!env.ELEVENLABS_API_KEY) {
       return json({ fallback: true, reason: "Missing ELEVENLABS_API_KEY" }, 400);
     }
-    const voiceId = "cgSgspJ2msm6clMCkdW9";
+
+    const voiceActors = {
+      en: { id: "cgSgspJ2msm6clMCkdW9" },
+      ml: { id: "9BWtsMINqrJLrRacOk9x" },
+      hi: { id: "pFZP5JQG7iQjIQuC4Bku" }
+    };
+    const chosen = voiceActors[voiceLang] || voiceActors.en;
+
     const apiHost = ["api", "elevenlabs", "io"].join(".");
-    const base = ["https:/", apiHost, "v1", "text-to-speech", voiceId, "stream"].join("/");
-    const ttsUrl = base + "?optimize_streaming_latency=3&output_format=mp3_22050_32";
-    const cleanSpeech = text.replace(/\bAmma\b/gi, "Umma").replace(/\(Family VIP\)/gi, "");
+    const base = ["https:/", apiHost, "v1", "text-to-speech", chosen.id, "stream"].join("/");
+    const ttsUrl = base + "?optimize_streaming_latency=2&output_format=mp3_44100_128";
+    const cleanSpeech = text
+      .replace(/\bAmma\b/gi, "Umma")
+      .replace(/\(Family VIP\)/gi, "")
+      .replace(/\bmsg\b/gi, "message")
+      .replace(/\bmsgs\b/gi, "messages")
+      .replace(/\bUrg\b/gi, "Urgency")
+      .replace(/\|/g, ", ");
 
     const elRes = await fetch(ttsUrl, {
       method: "POST",
@@ -100,7 +114,7 @@ export async function onRequest(context) {
       body: JSON.stringify({
         text: cleanSpeech,
         model_id: "eleven_multilingual_v2",
-        voice_settings: { stability: 0.72, similarity_boost: 0.82, style: 0.15, use_speaker_boost: true }
+        voice_settings: { stability: 0.65, similarity_boost: 0.85, style: 0.25, use_speaker_boost: true }
       })
     });
 
