@@ -10,6 +10,7 @@
     .hidden { display: none !important; }
     #entryOverlay { position: fixed; inset: 0; background: #0D0D0D; z-index: 50; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; text-align: center; gap: 20px; }
     #pinModal { position: fixed; inset: 0; background: rgba(0,0,0,0.88); z-index: 40; display: flex; align-items: center; justify-content: center; padding: 16px; }
+    #contactsModal { position: fixed; inset: 0; background: rgba(0,0,0,0.88); z-index: 45; display: flex; align-items: center; justify-content: center; padding: 16px; }
     header { position: sticky; top: 0; z-index: 20; background: rgba(13,13,13,0.96); border-bottom: 1px solid rgba(255,255,255,0.1); padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; }
     button { cursor: pointer; border: none; font-family: inherit; }
     .btn-pill { padding: 6px 12px; border-radius: 9999px; font-size: 12px; background: #171717; color: #ECECEC; border: 1px solid rgba(255,255,255,0.12); }
@@ -69,15 +70,13 @@
       <button onclick="setMode('education')" style="padding:6px;border-radius:8px;background:#212121;color:#FFFFFF;font-size:12px;">Edu</button>
       <button onclick="setMode('live')" style="padding:6px;border-radius:8px;background:#212121;color:#34D399;font-size:12px;">Live</button>
     </div>
-    <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;">
+    <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:8px;">
       <button onclick="testBurst('50')" style="padding:6px;border-radius:8px;background:#212121;color:#FCD34D;font-size:11px;">+ 50% Ping</button>
       <button onclick="testBurst('98')" style="padding:6px;border-radius:8px;background:#212121;color:#6EE7B7;font-size:11px;">+ 3x Family Alert</button>
       <button onclick="runGuard(false)" style="padding:6px;border-radius:8px;background:#212121;color:#FCA5A5;font-size:11px;">Guard Test</button>
       <button onclick="clearLiveData()" style="padding:6px;border-radius:8px;background:rgba(127,29,29,0.5);border:1px solid rgba(153,27,27,0.6);color:#FCA5A5;font-size:11px;">Clear Old Data</button>
     </div>
-    <div style="margin-top:8px;">
-      <button onclick="openContacts()" style="width:100%;padding:8px;border-radius:8px;background:#212121;border:1px solid rgba(255,255,255,0.12);color:#FBBF24;font-size:12px;font-weight:500;">Saved Contacts</button>
-    </div>
+    <button onclick="openContacts()" style="width:100%;padding:8px;border-radius:8px;background:#212121;border:1px solid rgba(255,255,255,0.12);color:#FBBF24;font-size:12px;font-weight:500;">Saved Contacts</button>
   </div>
 
   <!-- Main Content -->
@@ -135,7 +134,7 @@
   </div>
 
   <!-- Saved Contacts Modal -->
-  <div id="contactsModal" class="hidden" style="position:fixed;inset:0;background:rgba(0,0,0,0.88);z-index:45;display:flex;align-items:center;justify-content:center;padding:16px;">
+  <div id="contactsModal" class="hidden">
     <div style="background:#171717;border:1px solid rgba(255,255,255,0.15);border-radius:16px;padding:18px;width:320px;max-height:80vh;display:flex;flex-direction:column;gap:12px;">
       <div style="display:flex;align-items:center;justify-content:space-between;">
         <span style="font-size:14px;font-weight:600;color:#FFFFFF;">Saved Contacts</span>
