@@ -1651,3 +1651,54 @@ setInterval(function () {
 }, 4000);
 
 refresh(false);
+handsFreeLoop = false;
+speechBuffer = "";
+
+window.onNativeSpeechResult = function (spokenPayload) {
+  isRecording = false;
+  setStatus("● Ready", false);
+  if (!spokenPayload || !spokenPayload.trim()) return;
+  const candidates = spokenPayload.split("|||").map(function (s) { return s.trim(); }).filter(Boolean);
+  const knownRx = /\b(lock|seal|unlock|whatsapp|instagram|email|news|otp|spend|upi|bill|alarm|timer|remind|bluetooth|wifi|hotspot|maps|locate|play|youtube|spotify|block|unblock|call|voice|language|malayalam|hindi|tamil|english|stop)\b/i;
+  const bestPick = candidates.find(function (c) { return knownRx.test(c) || extractPinFromSpeech(c); }) || candidates[0];
+  const inp = document.getElementById("cmdInput");
+  if (inp) inp.value = "";
+  window.lastInputSource = "voice";
+  handleVoiceCommand(bestPick);
+};
+
+window.onNativeSpeechError = function () {
+  isRecording = false;
+  setStatus("● Ready", false);
+};
+
+afterSpeechEnds = function () {
+  isSpeaking = false;
+  tempSpeechLang = "";
+  setStatus("● Ready", false);
+};
+
+manualMicWake = async function () {
+  entered = true;
+  handsFreeLoop = false;
+  speechBuffer = "";
+  stopAllSpeech();
+
+  if (window.AndroidBridge && window.AndroidBridge.startNativeSpeech) {
+    if (isRecording) {
+      isRecording = false;
+      setStatus("● Ready", false);
+      try { window.AndroidBridge.stopSpeechNative(); } catch (e) {}
+      return;
+    }
+    isRecording = true;
+    setStatus("● Listening...", true);
+    try {
+      window.AndroidBridge.startNativeSpeech();
+      return;
+    } catch (e) {
+      isRecording = false;
+      setStatus("● Ready", false);
+    }
+  }
+};
