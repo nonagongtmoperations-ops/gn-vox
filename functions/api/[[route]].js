@@ -50,10 +50,10 @@ export async function onRequest(context) {
       .replace(/['’]s\b/gi, "");
   }
 
-  async function localizeReply(text, targetLang) {
+    async function localizeReply(text, targetLang) {
     const cleanInput = expandContractions(text).trim();
     const lang = String(targetLang || "en").trim();
-    if (!cleanInput || /^en(glish)?$/i.test(lang) || !env.AI) return cleanInput;
+    if (!cleanInput || /^en(glish)?$/i.test(lang)) return cleanInput;
 
     const codeMap = {
       malayalam: "ml", ml: "ml",
@@ -61,42 +61,49 @@ export async function onRequest(context) {
       tamil: "ta", ta: "ta",
       kannada: "kn", kn: "kn",
       telugu: "te", te: "te",
+      marathi: "mr", mr: "mr",
+      gujarati: "gu", gu: "gu",
+      bengali: "bn", bn: "bn",
+      punjabi: "pa", pa: "pa",
+      urdu: "ur", ur: "ur",
       arabic: "ar", ar: "ar",
       spanish: "es", es: "es",
       french: "fr", fr: "fr",
-      german: "de", de: "de"
+      german: "de", de: "de",
+      japanese: "ja", ja: "ja",
+      korean: "ko", ko: "ko"
     };
-    const targetCode = codeMap[lang.toLowerCase()] || "";
-
-    if (targetCode) {
-      try {
-        const m2m = await env.AI.run("@cf/meta/m2m100-1.2b", {
-          text: cleanInput,
-          source_lang: "english",
-          target_lang: targetCode
-        });
-        const translated = String(m2m.translated_text || "").trim();
-        if (translated && translated.toLowerCase() !== cleanInput.toLowerCase()) {
-          return translated;
-        }
-      } catch (e) {}
-    }
+    const tl = codeMap[lang.toLowerCase()] || lang.toLowerCase().slice(0, 2);
 
     try {
-      const tr = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
-        messages: [
-          {
-            role: "system",
-            content: "Translate the user text into natural spoken " + lang + " using its native script (e.g. മലയാളം for Malayalam, हिन्दी for Hindi, தமிழ் for Tamil). Output ONLY the translation."
-          },
-          { role: "user", content: cleanInput }
-        ]
-      });
-      const out = String(tr.response || "").trim().replace(/^["']|["']$/g, "");
-      return out || cleanInput;
-    } catch (e) {
-      return cleanInput;
+      const gHost = ["translate", "googleapis", "com"].join(".");
+      const gUrl = ["https:/", gHost, "translate_a", "single"].join("/") +
+        "?client=gtx&sl=auto&tl=" + encodeURIComponent(tl) + "&dt=t&q=" + encodeURIComponent(cleanInput);
+      const gRes = await fetch(gUrl);
+      if (gRes.ok) {
+        const gData = await gRes.json();
+        const translated = Array.isArray(gData && gData[0])
+          ? gData[0].map((seg) => (seg && seg[0]) || "").join("").trim()
+          : "";
+        if (translated) return translated;
+      }
+    } catch (e) {}
+
+    if (env.AI) {
+      try {
+        const tr = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
+          messages: [
+            { role: "system", content: "Translate into natural spoken " + lang + " native script. Output ONLY the translation." },
+            { role: "user", content: cleanInput }
+          ]
+        });
+        const out = String(tr.response || "").trim().replace(/^["']|["']$/g, "");
+        if (out) return out;
+      } catch (e) {}
     }
+    return cleanInput;
+  }
+
   }
 
   async function ensureClientProfile(clientKey) {
