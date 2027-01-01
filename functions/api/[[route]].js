@@ -9,7 +9,7 @@ export async function onRequest(context) {
     });
 
   const noiseRx = /ongoing call|spam protection disabled|sensitive notification content hidden|checking for new messages|whatsapp web|backup in progress|missed messages|download complete|downloading|story uploading|uploading|sending video|sending photo|\.zip|\.apk|\d+(\.\d+)?\s*(mb|kb|gb)\b|\d+\s+messages\s+from\s+\d+\s+chats|clock is running|tap to view details or stop the app|^calling$|^dialing$/i;
-  const blockedAppRx = /^(alarmclock|clock|themestore|vplay|supply|naviapp|android|systemui|settings|miui|oneui|coloros|launcher|weather|weather2)$/i;
+  const blockedAppRx = /^(alarmclock|clock|themestore|vplay|supply|naviapp|android|systemui|settings|miui|oneui|coloros|launcher|weather|weather2|photos|vending|playstore|gallery)$/i;
   const lockRx = /\b(lock|locked|log|look|lok|seal|sealed)\b|flows\s*hat|close\s*chat|ലോക്ക്|ചാറ്റ് ലോക്ക്|लॉक/i;
 
   function istDateObj(offsetDays = 0) {
@@ -32,21 +32,24 @@ export async function onRequest(context) {
   async function localizeReply(text, targetLang) {
     const lang = String(targetLang || "en").trim();
     if (!text || /^en(glish)?$/i.test(lang) || !env.AI) return text;
-    if (/^ml$|malayalam/i.test(lang) && /[\u0D00-\u0D7F]/.test(text)) return text;
-    if (/^hi$|hindi/i.test(lang) && /[\u0900-\u097F]/.test(text)) return text;
-    const langName = /^ml$/i.test(lang)
-      ? "natural spoken Malayalam (മലയാളം script)"
-      : /^hi$/i.test(lang)
-        ? "natural spoken Hindi (हिन्दी script)"
-        : ("natural spoken " + lang);
+    const langLabel = /^ml$|malayalam/i.test(lang)
+      ? "Malayalam script (മലയാളം)"
+      : /^hi$|hindi/i.test(lang)
+        ? "Hindi script (हिन्दी)"
+        : /^ta$|tamil/i.test(lang)
+          ? "Tamil script (தமிழ்)"
+          : (lang + " native script");
     try {
       const tr = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
         messages: [
-          { role: "system", content: "Translate the assistant reply accurately into " + langName + ". Keep numbers, times, and names accurate. Output ONLY the translated text, nothing else." },
+          {
+            role: "system",
+            content: "Translate the following English sentence into natural spoken " + langLabel + ". You MUST write the output in " + langLabel + ", NOT English. Output ONLY the translated sentence."
+          },
           { role: "user", content: text }
         ]
       });
-      const out = String(tr.response || "").trim();
+      const out = String(tr.response || "").trim().replace(/^["']|["']$/g, "");
       return out || text;
     } catch (e) {
       return text;
@@ -107,7 +110,7 @@ export async function onRequest(context) {
     }
   }
 
-    if (path === "/api/tts" && request.method === "POST") {
+  if (path === "/api/tts" && request.method === "POST") {
     const body = await request.json();
     const rawText = String(body.text || "").trim();
     const voiceLang = String(body.voiceLang || "en").trim();
@@ -157,7 +160,6 @@ export async function onRequest(context) {
       headers: { "Content-Type": "audio/mpeg", "Cache-Control": "no-store" }
     });
   }
-
 
   if (path === "/api/unlock" && request.method === "POST") {
     const body = await request.json();
