@@ -9,13 +9,18 @@
     body { margin: 0; background: #0D0D0D; color: #ECECEC; font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif; min-height: 100vh; }
     .hidden { display: none !important; }
     #entryOverlay { position: fixed; inset: 0; background: #0D0D0D; z-index: 50; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; text-align: center; gap: 20px; }
-    #pinModal { position: fixed; inset: 0; background: rgba(0,0,0,0.85); z-index: 40; display: flex; align-items: center; justify-content: center; padding: 16px; }
-    header { position: sticky; top: 0; z-index: 20; background: rgba(13,13,13,0.95); border-bottom: 1px solid rgba(255,255,255,0.1); padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; }
+    #pinModal { position: fixed; inset: 0; background: rgba(0,0,0,0.88); z-index: 40; display: flex; align-items: center; justify-content: center; padding: 16px; }
+    header { position: sticky; top: 0; z-index: 20; background: rgba(13,13,13,0.96); border-bottom: 1px solid rgba(255,255,255,0.1); padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; }
     button { cursor: pointer; border: none; font-family: inherit; }
     .btn-pill { padding: 6px 12px; border-radius: 9999px; font-size: 12px; background: #171717; color: #ECECEC; border: 1px solid rgba(255,255,255,0.12); }
     .btn-open { padding: 6px 12px; border-radius: 9999px; font-size: 12px; color: #34D399; background: rgba(6,78,59,0.45); border: 1px solid rgba(6,95,70,0.6); }
+    .btn-sealed { padding: 6px 12px; border-radius: 9999px; font-size: 12px; color: #F87171; background: rgba(127,29,29,0.45); border: 1px solid rgba(153,27,27,0.6); }
     .card { border-radius: 16px; background: #171717; border: 1px solid rgba(255,255,255,0.1); padding: 16px; }
-    .bottom-bar { position: fixed; bottom: 0; left: 0; right: 0; background: linear-gradient(to top, #0D0D0D 75%, transparent); padding: 20px 16px 16px; }
+    .app-tabs { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 8px; margin-bottom: 12px; border-bottom: 1px solid rgba(255,255,255,0.1); scrollbar-width: none; }
+    .app-tabs::-webkit-scrollbar { display: none; }
+    .tab-chip { padding: 6px 12px; border-radius: 9999px; font-size: 12px; white-space: nowrap; background: #171717; color: #8E8EA0; border: 1px solid rgba(255,255,255,0.08); }
+    .tab-chip.active { background: #FFFFFF; color: #0D0D0D; font-weight: 600; border-color: #FFFFFF; }
+    .bottom-bar { position: fixed; bottom: 0; left: 0; right: 0; background: linear-gradient(to top, #0D0D0D 78%, transparent); padding: 20px 16px 16px; }
     .cmd-box { max-width: 560px; margin: 0 auto; display: flex; align-items: center; gap: 8px; background: #171717; border: 1px solid rgba(255,255,255,0.15); border-radius: 9999px; padding: 8px 14px; }
     .cmd-box input { flex: 1; background: transparent; border: none; color: #FFFFFF; font-size: 14px; outline: none; }
     #pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
@@ -27,9 +32,9 @@
   <!-- Entry Overlay -->
   <div id="entryOverlay">
     <div style="width:56px;height:56px;border-radius:16px;background:#171717;border:1px solid rgba(255,255,255,0.1);display:flex;align-items:center;justify-content:center;color:#FBBF24;font-weight:700;font-size:18px;">GN</div>
-    <div style="max-width:280px;">
+    <div style="max-width:290px;">
       <h1 style="margin:0 0 8px;font-size:20px;font-weight:600;color:#FFFFFF;">GN-VOX</h1>
-      <p style="margin:0;font-size:12px;color:#8E8EA0;line-height:1.5;">Private voice operations aide. Filters WhatsApp, Email, Telegram &amp; calls with verifiable proof.</p>
+      <p style="margin:0;font-size:12px;color:#8E8EA0;line-height:1.5;">Voice-first personal operations hub. Controls calls, messages, media, maps, alarms, OTPs &amp; UPI alerts.</p>
     </div>
     <button onclick="enterApp()" style="padding:14px 32px;border-radius:9999px;background:#FFFFFF;color:#0D0D0D;font-weight:600;font-size:14px;">Tap to Begin</button>
   </div>
@@ -49,6 +54,12 @@
     </div>
   </header>
 
+  <!-- Active 5-Min Alert Banner -->
+  <div id="alertBanner" class="hidden" style="background:rgba(153,27,27,0.9);border-bottom:1px solid rgba(248,113,113,0.4);padding:10px 16px;display:flex;align-items:center;justify-content:space-between;gap:10px;">
+    <span id="alertBannerText" style="font-size:12px;color:#FFFFFF;font-weight:500;">Active VIP Alert repeating every 5 mins</span>
+    <button onclick="stopRepeatingAlert()" style="padding:5px 12px;border-radius:9999px;background:#FFFFFF;color:#7F1D1D;font-size:11px;font-weight:600;flex-shrink:0;">Turn Off Alert</button>
+  </div>
+
   <!-- Hidden Menu -->
   <div id="salesMenu" class="hidden" style="background:#171717;border-bottom:1px solid rgba(255,255,255,0.1);padding:12px 16px;">
     <div style="font-size:12px;color:#8E8EA0;margin-bottom:8px;">Workspace Mode</div>
@@ -67,10 +78,10 @@
   </div>
 
   <!-- Main Content -->
-  <main style="flex:1;max-width:560px;width:100%;margin:0 auto;padding:20px 16px 130px;">
+  <main style="flex:1;max-width:560px;width:100%;margin:0 auto;padding:18px 16px 135px;">
 
     <!-- Aide Spoken Response Card -->
-    <div class="card" style="margin-bottom:20px;">
+    <div class="card" style="margin-bottom:18px;">
       <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;color:#8E8EA0;margin-bottom:10px;">
         <span>Aide Response</span>
         <span id="voiceBadge" style="color:#34D399;cursor:pointer;">● Ready</span>
@@ -82,11 +93,15 @@
       </div>
     </div>
 
-    <!-- Clean Tabs -->
-    <div style="display:flex;align-items:center;border-bottom:1px solid rgba(255,255,255,0.1);font-size:12px;font-weight:500;margin-bottom:8px;">
-      <button id="tabVERIFIED" onclick="setTab('VERIFIED')" style="padding:0 16px 10px;background:transparent;color:#FFFFFF;border-bottom:2px solid #FFFFFF;">Verified</button>
-      <button id="tabCHANCE" onclick="setTab('CHANCE')" style="padding:0 16px 10px;background:transparent;color:#8E8EA0;">Review</button>
-      <button id="tabBLOCKED" onclick="setTab('BLOCKED')" style="padding:0 16px 10px;background:transparent;color:#8E8EA0;">Blocked</button>
+    <!-- Separate App & Category Tables -->
+    <div class="app-tabs">
+      <button id="chipALL" onclick="setAppFilter('ALL')" class="tab-chip active">All</button>
+      <button id="chipWhatsApp" onclick="setAppFilter('WhatsApp')" class="tab-chip">WhatsApp</button>
+      <button id="chipInstagram" onclick="setAppFilter('Instagram')" class="tab-chip">Instagram</button>
+      <button id="chipEmail" onclick="setAppFilter('Email')" class="tab-chip">Email</button>
+      <button id="chipCALLS" onclick="setAppFilter('CALLS')" class="tab-chip">Calls &amp; SMS</button>
+      <button id="chipFINANCE" onclick="setAppFilter('FINANCE')" class="tab-chip">UPI &amp; Bills</button>
+      <button id="chipBLOCKED" onclick="setAppFilter('BLOCKED')" class="tab-chip">Blocked</button>
     </div>
 
     <!-- Queue Feed -->
@@ -97,7 +112,7 @@
   <!-- Fixed Bottom Command Bar -->
   <div class="bottom-bar">
     <div class="cmd-box">
-      <input id="cmdInput" onkeydown="if(event.key==='Enter')sendTypedCmd()" type="text" placeholder="Ask GN-VOX or tap mic..." />
+      <input id="cmdInput" onkeydown="if(event.key==='Enter')sendTypedCmd()" type="text" placeholder="Say or type: play, call, msg, maps, alarm, news..." />
       <button onclick="sendTypedCmd()" style="font-size:12px;padding:6px 12px;border-radius:9999px;background:#2A2A2A;color:#FFFFFF;">Send</button>
       <button id="micOrb" onclick="manualMicWake()" style="width:40px;height:40px;border-radius:9999px;background:#FFFFFF;color:#0D0D0D;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
         <svg style="width:16px;height:16px;" fill="currentColor" viewBox="0 0 24 24"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5-3c0 2.76-2.24 5-5 5s-5-2.24-5-5H5c0 3.53 2.61 6.43 6 6.92V21h2v-3.08c3.39-.49 6-3.39 6-6.92h-2z"/></svg>
