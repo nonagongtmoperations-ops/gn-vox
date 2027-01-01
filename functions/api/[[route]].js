@@ -50,7 +50,7 @@ export async function onRequest(context) {
       .replace(/['’]s\b/gi, "");
   }
 
-    async function localizeReply(text, targetLang) {
+  async function localizeReply(text, targetLang) {
     const cleanInput = expandContractions(text).trim();
     const lang = String(targetLang || "en").trim();
     if (!cleanInput || /^en(glish)?$/i.test(lang)) return cleanInput;
@@ -102,8 +102,6 @@ export async function onRequest(context) {
       } catch (e) {}
     }
     return cleanInput;
-  }
-
   }
 
   async function ensureClientProfile(clientKey) {
@@ -168,13 +166,24 @@ export async function onRequest(context) {
       return json({ fallback: true, reason: "Missing ELEVENLABS_API_KEY" }, 400);
     }
 
-    const localizedText = await localizeReply(rawText, voiceLang);
+    const speechFormatted = rawText
+      .replace(/(?:rs\.?|₹|inr)\s*(\d[\d,]*(?:\.\d+)?)/gi, function (_, amt) {
+        return amt.replace(/,/g, "") + " rupees";
+      })
+      .replace(/(\d[\d,]*)\s*\/-/g, function (_, amt) {
+        return amt.replace(/,/g, "") + " rupees";
+      })
+      .replace(/(?:\+91[\s-]?)?([6-9]\d{9})\b/g, function (_, ph) {
+        return ph.split("").join(" ");
+      });
 
-    const voiceId = /^hi$|hindi/i.test(voiceLang)
-      ? "pFZP5JQG7iQjIQuC4Bku"
-      : /^ml$|malayalam/i.test(voiceLang)
-        ? "9BWtsMINqrJLrRacOk9x"
-        : "EXAVITQu4vr4xnSDxMaL";
+    const localizedText = await localizeReply(speechFormatted, voiceLang);
+
+    const voiceId = /^en(glish)?$/i.test(voiceLang)
+      ? "EXAVITQu4vr4xnSDxMaL"
+      : /^hi$|hindi/i.test(voiceLang)
+        ? "pFZP5JQG7iQjIQuC4Bku"
+        : "9BWtsMINqrJLrRacOk9x";
 
     const apiHost = ["api", "elevenlabs", "io"].join(".");
     const base = ["https:/", apiHost, "v1", "text-to-speech", voiceId, "stream"].join("/");
@@ -197,7 +206,7 @@ export async function onRequest(context) {
       body: JSON.stringify({
         text: cleanSpeech,
         model_id: "eleven_multilingual_v2",
-        voice_settings: { stability: 0.65, similarity_boost: 0.85, style: 0.25, use_speaker_boost: true }
+        voice_settings: { stability: 0.60, similarity_boost: 0.85, style: 0.18, use_speaker_boost: true }
       })
     });
 
@@ -298,37 +307,48 @@ export async function onRequest(context) {
     }
 
     if (/\b(news|headlines|newspaper|today's news|todays news|kerala news|വാർത്ത|समाचार)\b/.test(lower)) {
-      const mHost = ["www", "manoramaonline", "com"].join(".");
-      const tHost = ["timesofindia", "indiatimes", "com"].join(".");
       const gHost = ["news", "google", "com"].join(".");
+      const bHost = ["feeds", "bbci", "co", "uk"].join(".");
       const feedUrls = /kerala|malayalam/i.test(lower)
         ? [
-            ["https:/", mHost, "rss", "news.xml"].join("/"),
-            ["https:/", gHost, "rss", "search"].join("/") + "?q=Kerala+news&hl=en-IN&gl=IN&ceid=IN:en"
+            ["https:/", gHost, "rss", "search"].join("/") + "?q=Kerala+latest+news+today&hl=en-IN&gl=IN&ceid=IN:en",
+            ["https:/", gHost, "rss", "headlines", "section", "geo", "Kerala"].join("/") + "?hl=en-IN&gl=IN&ceid=IN:en"
           ]
         : [
-            ["https:/", tHost, "rssfeeds", "-2128936835.cms"].join("/"),
-            ["https:/", gHost, "rss"].join("/") + "?hl=en-IN&gl=IN&ceid=IN:en"
+            ["https:/", gHost, "rss"].join("/") + "?hl=en-IN&gl=IN&ceid=IN:en",
+            ["https:/", bHost, "news", "world", "asia", "india", "rss.xml"].join("/")
           ];
+
       for (const feedUrl of feedUrls) {
         try {
           const rssRes = await fetch(feedUrl, {
-            headers: { "User-Agent": "Mozilla/5.0 (Linux; Android 14) GN-VOX/2.5" }
+            headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" }
           });
           if (!rssRes.ok) continue;
           const xml = await rssRes.text();
-          const entries = [...xml.matchAll(/<item>[\s\S]*?<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?<\/title>/g)]
-            .slice(0, 4)
-            .map((m) => m[1].replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/<[^>]+>/g, "").trim())
-            .filter(Boolean);
-          if (entries.length > 0) {
-            const factText = "Verified at 96% confidence at " + istTimeNow() + ". First: " + entries.join(". Next: ") + ".";
+          const itemBlocks = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, 5);
+          const reports = itemBlocks.map((blk) => {
+            const inner = blk[1];
+            const tMatch = inner.match(/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/);
+            const pMatch = inner.match(/<pubDate>([\s\S]*?)<\/pubDate>/);
+            const rawTitle = tMatch ? tMatch[1].replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/<[^>]+>/g, "").trim() : "";
+            const parts = rawTitle.split(" - ");
+            const source = parts.length > 1 ? parts.pop().trim() : "Live Wire";
+            const headline = parts.join(" - ").trim();
+            const pubTime = pMatch ? pMatch[1].trim().slice(17, 22) + " IST" : istTimeNow();
+            return { headline, source, time: pubTime };
+          }).filter((r) => r.headline && !/game|review|steam|playstation|xbox/i.test(r.headline));
+
+          if (reports.length > 0) {
+            const spokenLead = "Here are today's top " + reports.length + " verified headlines, boss. " +
+              reports.slice(0, 3).map((r, idx) => "Headline " + (idx + 1) + " from " + r.source + ": " + r.headline + ".").join(" ");
             return json({
-              action: "VERIFIED_FACT",
-              verifiedFact: factText,
+              action: "NEWS_REPORT",
+              newsReports: reports,
+              verifiedFact: spokenLead,
               confidence: 96,
               mode,
-              voice: await localizeReply("Boss, here is today's verified news at 96 percent confidence. First: " + entries.join(". Next: ") + ".", replyLang)
+              voice: await localizeReply(spokenLead, replyLang)
             });
           }
         } catch (e) {}
@@ -336,7 +356,7 @@ export async function onRequest(context) {
       return json({
         action: "NONE",
         mode,
-        voice: await localizeReply("Boss, live news feed is temporarily busy. Please try again in a moment.", replyLang)
+        voice: await localizeReply("Boss, live news wire is busy right now. Please try again in a moment.", replyLang)
       });
     }
 
