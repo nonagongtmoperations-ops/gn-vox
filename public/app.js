@@ -1,5 +1,4 @@
-localStorage.removeItem("gnvox_locked");
-let unlocked = true;
+let unlocked = localStorage.getItem("gnvox_locked") !== "1";
 let entered = false;
 let voiceEnabled = true;
 let notifyUrgentLive = false;
@@ -7,12 +6,14 @@ let vipWatchList = JSON.parse(localStorage.getItem("gnvox_vip_watch") || "[]");
 let autoCallBackList = JSON.parse(localStorage.getItem("gnvox_autocallback") || "[]");
 let blockedCallersList = JSON.parse(localStorage.getItem("gnvox_blocked_callers") || "[]");
 let lastAnnouncedId = Number(localStorage.getItem("gnvox_last_urgent_id") || "0");
-let awaitingUpdateReply = false;
+let activeRepeatAlertText = localStorage.getItem("gnvox_repeat_alert") || "";
+let repeatAlertTimer = null;
+let lastVerifiedFact = "";
 let awaitingNewName = false;
 let aideName = localStorage.getItem("gnvox_aide_name") || "Aide";
 let myPinCode = "";
 let mode = new URLSearchParams(window.location.search).get("client") || "live";
-let activeTab = "VERIFIED";
+let currentAppFilter = "ALL";
 let allItems = [];
 let voiceText = "";
 let lastSpoken = "";
@@ -52,6 +53,46 @@ function syncNativeWatchlist() {
       window.AndroidBridge.setAutoCallbackList(pairs.join(","));
     }
   } catch (e) {}
+}
+
+function startRepeatingAlert(msg) {
+  activeRepeatAlertText = msg;
+  localStorage.setItem("gnvox_repeat_alert", msg);
+  const banner = document.getElementById("alertBanner");
+  const bTxt = document.getElementById("alertBannerText");
+  if (banner) banner.classList.remove("hidden");
+  if (bTxt) bTxt.textContent = msg;
+  if (repeatAlertTimer) clearInterval(repeatAlertTimer);
+  repeatAlertTimer = setInterval(function () {
+    if (!activeRepeatAlertText) return;
+    voiceText = "Reminder! " + activeRepeatAlertText;
+    const box = document.getElementById("voiceBox");
+    if (box) box.textContent = voiceText;
+    speakAuto(true);
+  }, 5 * 60 * 1000);
+}
+
+function stopRepeatingAlert(announce) {
+  activeRepeatAlertText = "";
+  localStorage.removeItem("gnvox_repeat_alert");
+  if (repeatAlertTimer) {
+    clearInterval(repeatAlertTimer);
+    repeatAlertTimer = null;
+  }
+  const banner = document.getElementById("alertBanner");
+  if (banner) banner.classList.add("hidden");
+  try {
+    if (window.AndroidBridge && window.AndroidBridge.stopNativeAlert) {
+      window.AndroidBridge.stopNativeAlert();
+    }
+  } catch (e) {}
+  if (announce) {
+    const msg = "Repeating alert turned off, boss.";
+    voiceText = msg;
+    const box = document.getElementById("voiceBox");
+    if (box) box.textContent = msg;
+    speakAuto(true);
+  }
 }
 
 function checkLateNightCare() {
@@ -100,7 +141,7 @@ function updateHeaderBadges() {
     b.className = "btn-open";
   } else {
     b.textContent = "Sealed";
-    b.className = "btn-pill";
+    b.className = "btn-sealed";
   }
 }
 
@@ -132,17 +173,28 @@ function afterSpeechEnds() {
 }
 
 function fallbackSpeak(text) {
-  if (!("speechSynthesis" in window) || !text) {
+  if (!text) {
     afterSpeechEnds();
     return;
   }
-  window.speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(text);
-  u.rate = 0.98;
-  u.pitch = 1.0;
-  u.onend = afterSpeechEnds;
-  u.onerror = afterSpeechEnds;
-  window.speechSynthesis.speak(u);
+  if ("speechSynthesis" in window) {
+    try {
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.rate = 0.98;
+      u.pitch = 1.0;
+      u.onend = afterSpeechEnds;
+      u.onerror = afterSpeechEnds;
+      window.speechSynthesis.speak(u);
+      return;
+    } catch (e) {}
+  }
+  try {
+    if (window.AndroidBridge && window.AndroidBridge.speakNative) {
+      window.AndroidBridge.speakNative(text);
+    }
+  } catch (e) {}
+  afterSpeechEnds();
 }
 
 function playBlobUrl(audioUrl) {
@@ -196,11 +248,11 @@ async function speakAuto(force) {
 
 function sealChatNow(customMsg) {
   unlocked = false;
-  awaitingUpdateReply = false;
+  localStorage.setItem("gnvox_locked", "1");
   awaitingNewName = false;
-  activeTab = "BLOCKED";
+  currentAppFilter = "BLOCKED";
   updateHeaderBadges();
-  const msg = customMsg || "Understood boss. Private records are now sealed.";
+  const msg = customMsg || "Understood boss. Private records are permanently sealed until you speak or enter your 4-digit code.";
   voiceText = msg;
   const box = document.getElementById("voiceBox");
   if (box) box.textContent = msg;
@@ -255,11 +307,11 @@ function isLockCommand(raw) {
 }
 
 function triggerMultilingualLock(raw) {
-  let lockMsg = "Understood boss. Chat locked and private records are sealed.";
+  let lockMsg = "Understood boss. Chat locked and private records remain sealed even if you close the app.";
   if (/[\u0D00-\u0D7F]/.test(raw)) {
-    lockMsg = "ശരി ബോസ്, ചാറ്റ് ലോക്ക് ചെയ്തു. വിവരങ്ങൾ ഇപ്പോൾ സുരക്ഷിതമാണ്.";
+    lockMsg = "ശരി ബോസ്, ചാറ്റ് ലോക്ക് ചെയ്തു. കോഡ് നൽകാതെ ഇത് തുറക്കില്ല.";
   } else if (/[\u0900-\u097F]/.test(raw)) {
-    lockMsg = "ठीक है बॉस, चैट लॉक कर दी गई है। निजी रिकॉर्ड अब सुरक्षित हैं।";
+    lockMsg = "ठीक है बॉस, चैट लॉक कर दी गई है। बिना कोड के यह नहीं खुलेगी।";
   }
   sealChatNow(lockMsg);
 }
@@ -366,6 +418,54 @@ function tryVoiceCall(raw) {
     return true;
   }
 
+  const schedCallMatch = raw.match(/(?:call|dial|ring)\s+([a-zA-Z\u0D00-\u0D7F\u0900-\u097F\s]{2,20}?)\s+(?:at|in)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?/i);
+  if (schedCallMatch) {
+    const person = schedCallMatch[1].trim();
+    const cKey = normalizeContactKey(person);
+    const savedNum = contacts[cKey];
+    if (!savedNum) {
+      localStorage.setItem("gnvox_pending_contact", person);
+      const msg = "Boss, save " + person + "'s 10-digit number first so I can call them automatically at " + schedCallMatch[2] + ".";
+      voiceText = msg;
+      const box = document.getElementById("voiceBox");
+      if (box) box.textContent = msg;
+      speakAuto(true);
+      return true;
+    }
+    let hr = parseInt(schedCallMatch[2], 10);
+    const min = schedCallMatch[3] ? parseInt(schedCallMatch[3], 10) : 0;
+    const mer = (schedCallMatch[4] || "").replace(/\./g, "").toLowerCase();
+    if (mer === "pm" && hr < 12) hr += 12;
+    if (mer === "am" && hr === 12) hr = 0;
+    const now = new Date();
+    const target = new Date();
+    target.setHours(hr, min, 0, 0);
+    if (target.getTime() <= now.getTime()) target.setDate(target.getDate() + 1);
+    const delayMs = target.getTime() - now.getTime();
+    const labelTime = schedCallMatch[2] + ":" + String(min).padStart(2, "0") + (mer ? (" " + mer.toUpperCase()) : "");
+
+    try {
+      if (window.AndroidBridge && window.AndroidBridge.scheduleNativeCall) {
+        window.AndroidBridge.scheduleNativeCall(savedNum, person, target.getTime());
+      }
+    } catch (e) {}
+
+    setTimeout(function () {
+      voiceText = "Boss, placing your scheduled call to " + person + " now.";
+      const box = document.getElementById("voiceBox");
+      if (box) box.textContent = voiceText;
+      speakAuto(true);
+      setTimeout(function () { window.location.href = "tel:+91" + savedNum; }, 1000);
+    }, delayMs);
+
+    const msg = "Scheduled call to " + person + " at " + labelTime + ", boss. I will dial automatically at that exact time.";
+    voiceText = msg;
+    const box = document.getElementById("voiceBox");
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    return true;
+  }
+
   if (!/\b(call|dial|ring|വിളിക്കൂ|കോൾ|कॉल)\b/.test(lower)) return false;
   if (/if\s+any\s+urgent|msg\s+or\s+call|notify|alert|when\s+he\s+call|when\s+she\s+call|when\s+they\s+call|block|unblock/.test(lower)) return false;
 
@@ -445,7 +545,21 @@ async function handleVoiceCommand(spoken) {
   const lower = text.toLowerCase();
   const box = document.getElementById("voiceBox");
 
-  if (wakePresent && /\b(active|activate|mic on|turn on|wake up|start|ആക്ടിവേറ്റ്|ഓൺ|चालू)\b/.test(lower) && !/sleep|alarm/.test(lower)) {
+  if (!unlocked) {
+    const sealedMsg = "Chat is locked, boss. Speak or enter your 4-digit PIN to unlock first.";
+    voiceText = sealedMsg;
+    if (box) box.textContent = sealedMsg;
+    speakAuto(true);
+    openPin();
+    return;
+  }
+
+  if (/\b(turn\s+off\s+alert|stop\s+alert|dismiss\s+alert|cancel\s+alert|stop\s+repeating)\b/.test(lower)) {
+    stopRepeatingAlert(true);
+    return;
+  }
+
+  if (wakePresent && /\b(active|activate|mic on|turn on|wake up|start|ആക്ടിവേറ്റ്|ഓൺ|चालू)\b/.test(lower) && !/sleep|alarm|wifi|hotspot|bluetooth/.test(lower)) {
     voiceEnabled = true;
     updateHeaderBadges();
     const msg = "Listening active now, boss. How can I help you?";
@@ -456,7 +570,7 @@ async function handleVoiceCommand(spoken) {
     return;
   }
 
-  if (/\b(turn off|switch off|go off|deactivate|stop listening|mic off|ഓഫ്|ബന്ദ്|बंद करो)\b/.test(lower) && !/sleep/.test(lower)) {
+  if (/\b(turn off|switch off|go off|deactivate|stop listening|mic off|ഓഫ്|ബന്ദ്|बंद करो)\b/.test(lower) && !/sleep|alarm|alert|wifi|hotspot|bluetooth/.test(lower)) {
     if (isRecording && mediaRec) {
       try { mediaRec.stop(); } catch (e) {}
     }
@@ -467,7 +581,7 @@ async function handleVoiceCommand(spoken) {
     return;
   }
 
-  if (awaitingNewName && unlocked) {
+  if (awaitingNewName) {
     awaitingNewName = false;
     const cleanNew = text.replace(/^(?:your\s+name\s+is|call\s+you|it\s+is|make\s+it|new\s+name\s+is)\s+/i, "").replace(/[^a-zA-Z\u0D00-\u0D7F\u0900-\u097F]/g, "").trim();
     if (cleanNew.length >= 2) {
@@ -475,7 +589,6 @@ async function handleVoiceCommand(spoken) {
     }
   }
 
-  awaitingUpdateReply = false;
   if (box) box.textContent = "“" + rawText + "”";
 
   const unblockMatch = text.match(/\bunblock\s+(?:this\s+number\s+|number\s+|caller\s+)?([a-zA-Z0-9+\s]{2,24}?)(?:\s+calls?)?$/i);
@@ -524,6 +637,35 @@ async function handleVoiceCommand(spoken) {
     return;
   }
 
+  if (/\b(turn\s+off|dismiss|cancel|stop)\s+(?:the\s+|my\s+)?alarm\b/.test(lower)) {
+    const msg = "Dismissing your active alarm now, boss.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(function () {
+      if (window.AndroidBridge && window.AndroidBridge.dismissAlarm) {
+        window.AndroidBridge.dismissAlarm();
+      }
+    }, 700);
+    return;
+  }
+
+  const timerMatch = lower.match(/\b(?:remind\s+me\s+in|set\s+(?:a\s+)?timer\s+for)\s+(\d{1,3})\s*(?:min|mins|minute|minutes)\b(?:\s+to\s+(.+))?/i);
+  if (timerMatch) {
+    const mins = parseInt(timerMatch[1], 10);
+    const taskLabel = (timerMatch[2] || "GN-VOX Reminder").trim();
+    const msg = "Setting a " + mins + "-minute timer for " + taskLabel + ", boss.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(function () {
+      if (window.AndroidBridge && window.AndroidBridge.setTimer) {
+        window.AndroidBridge.setTimer(mins * 60, taskLabel);
+      }
+    }, 700);
+    return;
+  }
+
   const alarmMatch = lower.match(/(?:wake\s+(?:me\s+)?up|walk\s+up\s+me|set\s+(?:an\s+)?alarm)\s+(?:at\s+|in\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?/i);
   if (alarmMatch) {
     let hr = parseInt(alarmMatch[1], 10);
@@ -569,18 +711,92 @@ async function handleVoiceCommand(spoken) {
     return;
   }
 
-  const spotifyMatch = rawText.match(/play\s+(.+?)\s+(?:in|on)\s+spotify/i);
-  if (spotifyMatch) {
+  const ytMatch = rawText.match(/play\s+(.+?)\s+(?:in|on)\s+youtube/i);
+  if (ytMatch) {
+    const vidQuery = ytMatch[1].trim();
+    const msg = "Opening YouTube to play " + vidQuery + ", boss.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(function () {
+      if (window.AndroidBridge && window.AndroidBridge.playYouTube) {
+        window.AndroidBridge.playYouTube(vidQuery);
+      } else {
+        const ytHost = ["www", "youtube", "com"].join(".");
+        window.open(["https:/", ytHost, "results?search_query=" + encodeURIComponent(vidQuery)].join("/"), "_blank");
+      }
+    }, 800);
+    return;
+  }
+
+  const spotifyMatch = rawText.match(/play\s+(.+?)(?:\s+(?:in|on)\s+spotify)?$/i);
+  if (spotifyMatch && !/youtube|alarm|game/i.test(rawText)) {
     const songQuery = spotifyMatch[1].trim();
     const msg = "Opening Spotify to play " + songQuery + ", boss.";
     voiceText = msg;
     if (box) box.textContent = msg;
     speakAuto(true);
     setTimeout(function () {
-      const spHost = ["open", "spotify", "com"].join(".");
-      const spUrl = ["https:/", spHost, "search", encodeURIComponent(songQuery)].join("/");
-      window.open(spUrl, "_blank");
+      if (window.AndroidBridge && window.AndroidBridge.playSpotify) {
+        window.AndroidBridge.playSpotify(songQuery);
+      } else {
+        const spHost = ["open", "spotify", "com"].join(".");
+        window.open(["https:/", spHost, "search", encodeURIComponent(songQuery)].join("/"), "_blank");
+      }
     }, 800);
+    return;
+  }
+
+  const locateMatch = text.match(/\b(?:locate|find\s+location\s+of|where\s+is)\s+([a-zA-Z\u0D00-\u0D7F\u0900-\u097F\s]{2,20})/i);
+  if (locateMatch) {
+    const who = locateMatch[1].trim();
+    const contacts = JSON.parse(localStorage.getItem("gnvox_contacts") || "{}");
+    const cKey = normalizeContactKey(who);
+    if (contacts[cKey]) {
+      const msg = "Opening WhatsApp with " + who + " to check or request live location, boss.";
+      voiceText = msg;
+      if (box) box.textContent = msg;
+      speakAuto(true);
+      setTimeout(function () { openWhatsAppChat(contacts[cKey], "Hey, please share your live location."); }, 800);
+      return;
+    }
+    const msg = "Opening Google Maps to search for " + who + ", boss.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(function () {
+      window.open("https://google.com" + encodeURIComponent(who), "_blank");
+    }, 800);
+    return;
+  }
+
+  const mapsMatch = lower.match(/\b(?:open\s+)?(?:google\s+)?maps?\b(?:\s+(?:to|for)\s+(.+))?/i);
+  if (mapsMatch) {
+    const dest = (mapsMatch[1] || "").trim();
+    const msg = dest ? ("Opening Google Maps navigation to " + dest + ", boss.") : "Opening Google Maps now, boss.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(function () {
+      if (dest) {
+        window.open("https://google.com" + encodeURIComponent(dest), "_blank");
+      } else if (window.AndroidBridge && window.AndroidBridge.openApp) {
+        window.AndroidBridge.openApp("com.google.android.apps.maps");
+      }
+    }, 700);
+    return;
+  }
+
+  if (/\b(wifi|wi-fi|hotspot|bluetooth|settings|silent\s+mode)\b/.test(lower)) {
+    const msg = "Opening phone connectivity settings now, boss.";
+    voiceText = msg;
+    if (box) box.textContent = msg;
+    speakAuto(true);
+    setTimeout(function () {
+      if (window.AndroidBridge && window.AndroidBridge.openSettings) {
+        window.AndroidBridge.openSettings(lower);
+      }
+    }, 700);
     return;
   }
 
@@ -620,7 +836,8 @@ async function handleVoiceCommand(spoken) {
     localStorage.removeItem("gnvox_vip_watch");
     localStorage.removeItem("gnvox_autocallback");
     syncNativeWatchlist();
-    const msg = "Custom voice alerts and auto-callbacks turned off, boss.";
+    stopRepeatingAlert(false);
+    const msg = "All voice alerts and auto-callbacks turned off, boss.";
     voiceText = msg;
     if (box) box.textContent = msg;
     speakAuto(true);
@@ -638,7 +855,7 @@ async function handleVoiceCommand(spoken) {
     const maxId = allItems.reduce((mx, it) => Math.max(mx, Number(it.id) || 0), lastAnnouncedId);
     lastAnnouncedId = maxId;
     localStorage.setItem("gnvox_last_urgent_id", String(lastAnnouncedId));
-    const msg = "VIP alert set for " + person + ", boss. I will notify you out loud even when your screen is off if " + person + " messages or calls.";
+    const msg = "VIP alert set for " + person + ", boss. I will alert you out loud and repeat every 5 minutes until you open the app or say Turn off alert.";
     voiceText = msg;
     if (box) box.textContent = msg;
     speakAuto(true);
@@ -650,19 +867,19 @@ async function handleVoiceCommand(spoken) {
     const maxId = allItems.reduce((mx, it) => Math.max(mx, Number(it.id) || 0), lastAnnouncedId);
     lastAnnouncedId = maxId;
     localStorage.setItem("gnvox_last_urgent_id", String(lastAnnouncedId));
-    const msg = "Understood boss. I will alert you out loud whenever a serious message or call arrives.";
+    const msg = "Understood boss. I will alert you out loud and repeat every 5 minutes until acknowledged whenever a serious message or call arrives.";
     voiceText = msg;
     if (box) box.textContent = msg;
     speakAuto(true);
     return;
   }
 
-  if (unlocked && isLockCommand(text)) {
+  if (isLockCommand(text)) {
     triggerMultilingualLock(text);
     return;
   }
 
-  const openAppMatch = lower.match(/\b(?:open|launch|start)\s+(?:this\s+(?:msg|message)\s+(?:in|on)\s+)?(instagram|insta|whatsapp|whats\s*app|gmail|email|telegram|truecaller|spotify)\b/);
+  const openAppMatch = lower.match(/\b(?:open|launch|start)\s+(?:this\s+(?:msg|message)\s+(?:in|on)\s+)?(instagram|insta|whatsapp|whats\s*app|gmail|email|telegram|truecaller|spotify|youtube)\b/);
   if (openAppMatch) {
     const appKey = openAppMatch[1].replace(/\s+/g, "");
     const pkgMap = {
@@ -673,7 +890,8 @@ async function handleVoiceCommand(spoken) {
       email: { pkg: "com.google.android.gm", label: "Gmail" },
       telegram: { pkg: "org.telegram.messenger", label: "Telegram" },
       truecaller: { pkg: "com.truecaller", label: "Truecaller" },
-      spotify: { pkg: "com.spotify.music", label: "Spotify" }
+      spotify: { pkg: "com.spotify.music", label: "Spotify" },
+      youtube: { pkg: "com.google.android.youtube", label: "YouTube" }
     };
     const target = pkgMap[appKey];
     const msg = "Opening " + target.label + " now, boss.";
@@ -688,7 +906,7 @@ async function handleVoiceCommand(spoken) {
     return;
   }
 
-  if (unlocked && tryVoiceCall(text)) {
+  if (tryVoiceCall(text)) {
     return;
   }
 
@@ -697,480 +915,11 @@ async function handleVoiceCommand(spoken) {
     const res = await fetch(apiPath("ask"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query: text, unlocked: unlocked, mode: mode })
+      body: JSON.stringify({ query: text, unlocked: unlocked, mode: mode, lastVerifiedFact: lastVerifiedFact })
     });
     const d = await res.json();
     if (d.action === "LOCK_CHAT") {
       sealChatNow(d.voice);
       return;
     }
-    if (d.action === "SLEEP_ON") {
-      const sb = document.getElementById("sleepBtn");
-      if (sb) sb.textContent = "Sleep On";
-      if (/notify|alert|urgent|call|msg|message/.test(lower)) {
-        notifyUrgentLive = true;
-        const maxId = allItems.reduce((mx, it) => Math.max(mx, Number(it.id) || 0), lastAnnouncedId);
-        lastAnnouncedId = maxId;
-        localStorage.setItem("gnvox_last_urgent_id", String(lastAnnouncedId));
-      }
-    }
-    if (d.action === "SLEEP_OFF") {
-      const sb = document.getElementById("sleepBtn");
-      if (sb) sb.textContent = "Sleep Off";
-    }
-    if (d.action === "ASK_NEW_NAME") {
-      awaitingNewName = true;
-    }
-    if (d.action === "SET_NAME" && d.aideName) {
-      aideName = d.aideName;
-      localStorage.setItem("gnvox_aide_name", aideName);
-      updateHeaderBadges();
-    }
-    if (d.action === "SET_PIN" && d.pinCode) {
-      myPinCode = d.pinCode;
-      updateHeaderBadges();
-    }
-    if (d.mode && d.mode !== mode) {
-      mode = d.mode;
-    }
-    if (d.action === "SHOW_TAB" && d.tab) {
-      activeTab = d.tab;
-    }
-    await refresh(false);
-    if (d.voice) {
-      voiceText = d.voice;
-      if (box) box.textContent = d.voice;
-      speakAuto(true);
-    } else {
-      afterSpeechEnds();
-    }
-  } catch (e) {
-    if (box) box.textContent = "Boss, connection interrupted. Please try again.";
-    afterSpeechEnds();
-  }
-}
-
-function sendTypedCmd() {
-  entered = true;
-  const inp = document.getElementById("cmdInput");
-  if (!inp) return;
-  const val = inp.value.trim();
-  if (!val) return;
-  inp.value = "";
-  handleVoiceCommand(val);
-}
-
-async function manualMicWake() {
-  entered = true;
-  stopAllSpeech();
-
-  if (window.AndroidBridge && window.AndroidBridge.startNativeSpeech) {
-    isRecording = true;
-    setStatus("● Listening (Speak now)...", true);
-    try {
-      window.AndroidBridge.startNativeSpeech();
-      return;
-    } catch (e) {
-      isRecording = false;
-    }
-  }
-
-  if (isRecording && mediaRec) {
-    mediaRec.stop();
-    return;
-  }
-
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    setStatus("● Type Command Below", false);
-    return;
-  }
-
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    audioChunks = [];
-    const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "";
-    mediaRec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
-
-    mediaRec.ondataavailable = function (e) {
-      if (e.data && e.data.size > 0) audioChunks.push(e.data);
-    };
-
-    mediaRec.onstop = async function () {
-      isRecording = false;
-      stream.getTracks().forEach(function (t) { t.stop(); });
-      const hint = document.getElementById("micHint");
-      if (hint) hint.textContent = "Tap mic to speak or type in English, മലയാളം, हिन्दी";
-      setStatus("● Processing...", false);
-      const blob = new Blob(audioChunks, { type: mediaRec.mimeType || "audio/webm" });
-      try {
-        const res = await fetch(apiPath("transcribe"), {
-          method: "POST",
-          body: blob
-        });
-        const d = await res.json();
-        if (d.error || !d.text) {
-          afterSpeechEnds();
-          return;
-        }
-        await handleVoiceCommand(d.text);
-      } catch (err) {
-        afterSpeechEnds();
-      }
-    };
-
-    isRecording = true;
-    mediaRec.start(250);
-    setStatus("● Listening (Tap red mic to send)", true);
-    const hint = document.getElementById("micHint");
-    if (hint) hint.textContent = "Speak clearly, then tap red mic to send";
-    setTimeout(function () {
-      if (isRecording && mediaRec && mediaRec.state === "recording") mediaRec.stop();
-    }, 6000);
-  } catch (err) {
-    setStatus("● Type Command Below", false);
-  }
-}
-
-function enterApp() {
-  entered = true;
-  voiceEnabled = true;
-  syncNativeWatchlist();
-  if (unlocked) awaitingUpdateReply = true;
-  try { activeAudio.play().catch(function () {}); } catch (e) {}
-  const ov = document.getElementById("entryOverlay");
-  if (ov) ov.classList.add("hidden");
-  const lockBtn = document.getElementById("lockBtn");
-  if (lockBtn) lockBtn.onclick = handleLockButton;
-  const badge = document.getElementById("voiceBadge");
-  if (badge) badge.onclick = function () { manualMicWake(); };
-  const box = document.getElementById("voiceBox");
-  if (box) box.onclick = function () { speakAuto(true); };
-  updateHeaderBadges();
-  speakAuto(true);
-  setTimeout(checkLateNightCare, 20 * 60 * 1000);
-}
-
-function toggleMenu() {
-  const m = document.getElementById("salesMenu");
-  if (m) m.classList.toggle("hidden");
-}
-
-function setTab(tab) {
-  activeTab = tab;
-  ["VERIFIED", "CHANCE", "BLOCKED"].forEach(function (t) {
-    const el = document.getElementById("tab" + t);
-    if (!el) return;
-    if (t === tab) {
-      el.style.color = "#FFFFFF";
-      el.style.borderBottom = "2px solid #FFFFFF";
-    } else {
-      el.style.color = "#8E8EA0";
-      el.style.borderBottom = "none";
-    }
-  });
-  renderItems();
-}
-
-function renderItems() {
-  const list = document.getElementById("queueList");
-  list.innerHTML = "";
-  const shown = allItems.filter(function (i) { return i.bucket === activeTab; });
-
-  if (shown.length === 0) {
-    const empty = document.createElement("div");
-    empty.style.padding = "32px 0";
-    empty.style.textAlign = "center";
-    empty.style.fontSize = "12px";
-    empty.style.color = "#8E8EA0";
-    empty.textContent = unlocked ? "No records in this view." : "Chat sealed. Speak or enter your 4-digit code to view.";
-    list.appendChild(empty);
-    return;
-  }
-
-  shown.forEach(function (item) {
-    const dotColor = item.bucket === "VERIFIED"
-      ? "#34D399"
-      : item.bucket === "CHANCE"
-        ? "#FBBF24"
-        : "#F87171";
-
-    const row = document.createElement("div");
-    row.style.padding = "14px 0";
-    row.style.display = "flex";
-    row.style.alignItems = "flex-start";
-    row.style.justifyContent = "space-between";
-    row.style.gap = "12px";
-    row.style.borderBottom = "1px solid rgba(255,255,255,0.08)";
-
-    const left = document.createElement("div");
-    left.style.flex = "1";
-
-    const titleLine = document.createElement("div");
-    titleLine.style.display = "flex";
-    titleLine.style.alignItems = "center";
-    titleLine.style.gap = "8px";
-    const d = document.createElement("span");
-    d.style.width = "8px";
-    d.style.height = "8px";
-    d.style.borderRadius = "9999px";
-    d.style.background = dotColor;
-    d.style.flexShrink = "0";
-    const h3 = document.createElement("h3");
-    h3.style.margin = "0";
-    h3.style.fontSize = "14px";
-    h3.style.fontWeight = "500";
-    h3.style.color = "#FFFFFF";
-    h3.textContent = item.title;
-    titleLine.appendChild(d);
-    titleLine.appendChild(h3);
-
-    const p = document.createElement("p");
-    p.style.margin = "4px 0 6px";
-    p.style.fontSize = "12px";
-    p.style.color = "#8E8EA0";
-    p.textContent = item.detail;
-
-    const actions = document.createElement("div");
-    actions.style.display = "flex";
-    actions.style.alignItems = "center";
-    actions.style.gap = "14px";
-    const proofBtn = document.createElement("button");
-    proofBtn.style.background = "transparent";
-    proofBtn.style.color = "#8E8EA0";
-    proofBtn.style.fontSize = "11px";
-    proofBtn.style.padding = "0";
-    proofBtn.textContent = "Proof";
-    proofBtn.onclick = function () {
-      const box = document.getElementById("voiceBox");
-      if (box) box.textContent = item.proof_receipt;
-    };
-
-    const lockBtn = document.createElement("button");
-    lockBtn.style.background = "transparent";
-    lockBtn.style.color = "#8E8EA0";
-    lockBtn.style.fontSize = "11px";
-    lockBtn.style.padding = "0";
-    lockBtn.textContent = "Audit";
-    lockBtn.onclick = function () {
-      const msg = "Confidence fixed at " + item.confidence_pct + "% based on " + item.proof_receipt + ". Score cannot be changed without new verified evidence.";
-      const box = document.getElementById("voiceBox");
-      if (box) box.textContent = msg;
-    };
-
-    actions.appendChild(proofBtn);
-    actions.appendChild(lockBtn);
-
-    left.appendChild(titleLine);
-    left.appendChild(p);
-    left.appendChild(actions);
-
-    const right = document.createElement("div");
-    right.style.textAlign = "right";
-    right.style.flexShrink = "0";
-    const pct = document.createElement("div");
-    pct.style.fontFamily = "monospace";
-    pct.style.fontSize = "12px";
-    pct.style.fontWeight = "600";
-    pct.style.color = "#FFFFFF";
-    pct.textContent = item.confidence_pct + "%";
-    const urg = document.createElement("div");
-    urg.style.fontSize = "10px";
-    urg.style.color = "#8E8EA0";
-    urg.style.marginTop = "2px";
-    urg.textContent = "Urg " + item.urgency_pct + "%";
-    right.appendChild(pct);
-    right.appendChild(urg);
-
-    row.appendChild(left);
-    row.appendChild(right);
-    list.appendChild(row);
-  });
-}
-
-async function verifyCode(codeStr) {
-  const res = await fetch(apiPath("unlock"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ code: codeStr, mode: mode })
-  });
-  const d = await res.json();
-  if (d.unlocked) {
-    unlocked = true;
-    awaitingUpdateReply = true;
-    if (d.aideName) {
-      aideName = d.aideName;
-      localStorage.setItem("gnvox_aide_name", aideName);
-    }
-    updateHeaderBadges();
-    closePin();
-    activeTab = "VERIFIED";
-    setTab("VERIFIED");
-    refresh(true);
-  } else {
-    document.getElementById("pinMsg").textContent = d.voice;
-    voiceText = d.voice;
-    speakAuto(true);
-    pin = "";
-    drawPin();
-  }
-}
-
-async function refresh(forceSpeak) {
-  const query = apiPath("state") + "?unlocked=" + (unlocked ? "1" : "0") + "&mode=" + encodeURIComponent(mode);
-  const res = await fetch(query);
-  const d = await res.json();
-  allItems = d.items || [];
-  if (d.aideName) {
-    aideName = d.aideName;
-    localStorage.setItem("gnvox_aide_name", aideName);
-  }
-  if (d.pinCode) {
-    myPinCode = d.pinCode;
-  }
-  updateHeaderBadges();
-  if (!unlocked) activeTab = "BLOCKED";
-      if (unlocked && entered && !isSpeaking) {
-    const newMatch = allItems.find(function (it) {
-      if (Number(it.id) <= lastAnnouncedId) return false;
-      const isTrueEmergency = it.urgency_pct >= 95;
-      const isWatchedVip = vipWatchList.some((p) => it.title.toLowerCase().includes(p.toLowerCase()));
-      return isTrueEmergency || isWatchedVip || (notifyUrgentLive && it.urgency_pct >= 85);
-    });
-    if (newMatch) {
-      lastAnnouncedId = Number(newMatch.id);
-      localStorage.setItem("gnvox_last_urgent_id", String(lastAnnouncedId));
-      const tm = newMatch.proof_receipt.match(/Time:\s*([^|]+)/);
-      const when = tm ? tm[1].trim() : "just now";
-      const prefix = newMatch.urgency_pct >= 95 ? "Boss, emergency alert! " : "Boss, alert! ";
-      const alertMsg = prefix + newMatch.title + " at " + when + " saying: " + newMatch.detail + ".";
-      voiceText = alertMsg;
-      const box = document.getElementById("voiceBox");
-      if (box) box.textContent = alertMsg;
-      activeTab = newMatch.bucket;
-      setTab(newMatch.bucket);
-      speakAuto(true);
-      return;
-    }
-  }
-
-  if (forceSpeak || !voiceText) {
-    voiceText = d.voice;
-    document.getElementById("voiceBox").textContent = d.voice;
-  }
-  document.getElementById("sleepBtn").textContent = d.sleepShield ? "Sleep On" : "Sleep Off";
-  if (forceSpeak) speakAuto(true);
-  setTab(activeTab);
-}
-
-function setMode(m) {
-  mode = m;
-  toggleMenu();
-  refresh(true);
-}
-
-async function clearLiveData() {
-  toggleMenu();
-  const res = await fetch(apiPath("clear"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ mode: mode })
-  });
-  const d = await res.json();
-  await refresh(false);
-  if (d.voice) {
-    voiceText = d.voice;
-    document.getElementById("voiceBox").textContent = d.voice;
-    speakAuto(true);
-  }
-}
-
-async function testBurst(level) {
-  mode = "live";
-  toggleMenu();
-  if (level === "50") {
-    await fetch(apiPath("webhook/notify"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ client: "live", app: "WhatsApp", sender: "Ramesh Kumar", text: "Are you free? Call me" })
-    });
-    activeTab = "CHANCE";
-  } else {
-    for (let i = 0; i < 3; i++) {
-      await fetch(apiPath("webhook/notify"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ client: "live", app: "WhatsApp", sender: "Amma (Family VIP)", text: "Call me urgent" })
-      });
-    }
-    activeTab = "VERIFIED";
-  }
-  refresh(true);
-}
-
-function copyText() {
-  navigator.clipboard.writeText(voiceText);
-  setStatus("● Copied", false);
-}
-
-function shareWhatsApp() {
-  const waHost = ["wa", "me"].join(".");
-  const waUrl = ["https:/", waHost].join("/") + "?text=" + encodeURIComponent(voiceText);
-  window.open(waUrl, "_blank");
-}
-
-async function toggleSleep() {
-  await fetch(apiPath("sleep"), { method: "POST" });
-  refresh(true);
-}
-
-async function runGuard(override) {
-  const res = await fetch(apiPath("guard"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ override: override })
-  });
-  const d = await res.json();
-  voiceText = d.msg;
-  document.getElementById("voiceBox").textContent = d.msg;
-  speakAuto(true);
-}
-
-function openPin() {
-  pin = "";
-  drawPin();
-  document.getElementById("pinModal").classList.remove("hidden");
-}
-
-function closePin() {
-  document.getElementById("pinModal").classList.add("hidden");
-}
-
-function drawPin() {
-  document.getElementById("pinScreen").textContent = pin.padEnd(4, "-");
-}
-
-async function tapKey(k) {
-  if (k === "C") {
-    pin = "";
-    return drawPin();
-  }
-  if (pin.length < 4) pin += k;
-  drawPin();
-  if (pin.length === 4) {
-    await verifyCode(pin);
-  }
-}
-
-["1", "2", "3", "4", "5", "6", "7", "8", "9", "C", "0"].forEach(function (k) {
-  const b = document.createElement("button");
-  b.textContent = k;
-  b.onclick = function () { tapKey(k); };
-  document.getElementById("pad").appendChild(b);
-});
-
-setInterval(function () {
-  if (entered && !isRecording && !isSpeaking) refresh(false);
-}, 4000);
-
-refresh(false);
-
+    if (d.action ===
