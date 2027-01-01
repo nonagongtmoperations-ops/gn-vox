@@ -54,8 +54,8 @@ jobs:
                   applicationId "com.gnvox.app"
                   minSdk 28
                   targetSdk 34
-                  versionCode 11
-                  versionName "2.0"
+                  versionCode 12
+                  versionName "2.1"
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -100,6 +100,7 @@ jobs:
               <uses-permission android:name="android.permission.CALL_PHONE" />
               <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
               <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
               <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
               <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
               <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
@@ -155,7 +156,7 @@ jobs:
                       val phone = intent.getStringExtra("phone") ?: return
                       if (phone.length == 10 && ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) {
                           val callIntent = Intent(Intent.ACTION_CALL, Uri.parse("tel:+91$phone")).apply {
-                              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                           }
                           context.startActivity(callIntent)
                       }
@@ -180,7 +181,8 @@ jobs:
                           context, 902, nextIntent,
                           PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                       )
-                      am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + 5 * 60 * 1000L, pi)
+                      val info = AlarmManager.AlarmClockInfo(System.currentTimeMillis() + 5 * 60 * 1000L, pi)
+                      am.setAlarmClock(info, pi)
                   }
               }
           }
@@ -199,6 +201,7 @@ jobs:
           import android.speech.RecognitionListener
           import android.speech.RecognizerIntent
           import android.speech.SpeechRecognizer
+          import android.speech.tts.TextToSpeech
           import android.webkit.JavascriptInterface
           import android.webkit.PermissionRequest
           import android.webkit.WebChromeClient
@@ -210,10 +213,12 @@ jobs:
           import androidx.core.content.ContextCompat
           import org.json.JSONObject
           import java.util.Calendar
+          import java.util.Locale
 
           class MainActivity : AppCompatActivity() {{
               private lateinit var wv: WebView
               private var sr: SpeechRecognizer? = null
+              private var tts: TextToSpeech? = null
 
               private fun cancelRepeatAlert() {{
                   getSharedPreferences("gnvox_prefs", Context.MODE_PRIVATE)
@@ -225,6 +230,16 @@ jobs:
               }}
 
               inner class AndroidBridge {{
+                  @JavascriptInterface
+                  fun speakNative(text: String) {{
+                      runOnUiThread {{
+                          try {{
+                              val clean = text.replace("Amma", "Umma", ignoreCase = true)
+                              tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "gnvox_ui")
+                          }} catch (_: Exception) {{}}
+                      }}
+                  }}
+
                   @JavascriptInterface
                   fun setVipList(csv: String) {{
                       getSharedPreferences("gnvox_prefs", Context.MODE_PRIVATE)
@@ -252,12 +267,15 @@ jobs:
                   fun scheduleCall(phone10: String, hour: Int, minute: Int) {{
                       runOnUiThread {{
                           try {{
+                              val now = System.currentTimeMillis()
                               val cal = Calendar.getInstance().apply {{
                                   set(Calendar.HOUR_OF_DAY, hour)
                                   set(Calendar.MINUTE, minute)
                                   set(Calendar.SECOND, 0)
-                                  if (timeInMillis <= System.currentTimeMillis()) {{
+                                  if (timeInMillis <= now - 55000L) {{
                                       add(Calendar.DAY_OF_YEAR, 1)
+                                  }} else if (timeInMillis <= now) {{
+                                      timeInMillis = now + 10000L
                                   }}
                               }}
                               val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
@@ -269,7 +287,8 @@ jobs:
                                   this@MainActivity, 901, i,
                                   PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                               )
-                              am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+                              val info = AlarmManager.AlarmClockInfo(cal.timeInMillis, pi)
+                              am.setAlarmClock(info, pi)
                           }} catch (_: Exception) {{}}
                       }}
                   }}
@@ -400,12 +419,18 @@ jobs:
 
               override fun onDestroy() {{
                   sr?.destroy()
+                  tts?.shutdown()
                   super.onDestroy()
               }}
 
               override fun onCreate(savedInstanceState: Bundle?) {{
                   super.onCreate(savedInstanceState)
                   cancelRepeatAlert()
+                  tts = TextToSpeech(this) {{ status ->
+                      if (status == TextToSpeech.SUCCESS) {{
+                          tts?.language = Locale("en", "IN")
+                      }}
+                  }}
                   val perms = arrayOf(
                       Manifest.permission.RECORD_AUDIO,
                       Manifest.permission.CALL_PHONE,
@@ -418,6 +443,8 @@ jobs:
                   val enabled = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: ""
                   if (!enabled.contains(packageName)) {{
                       startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                  }} else if (!Settings.canDrawOverlays(this)) {{
+                      startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
                   }}
                   wv = WebView(this)
                   wv.settings.javaScriptEnabled = true
@@ -454,6 +481,7 @@ jobs:
               "android-app/app/src/main/java/com/gnvox/app/VoxNotificationListener.kt": f"""package com.gnvox.app
           import android.Manifest
           import android.app.AlarmManager
+          import android.app.Notification
           import android.app.PendingIntent
           import android.content.Context
           import android.content.Intent
@@ -522,12 +550,15 @@ jobs:
                       this, 902, i,
                       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                   )
-                  am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + 5 * 60 * 1000L, pi)
+                  val info = AlarmManager.AlarmClockInfo(System.currentTimeMillis() + 5 * 60 * 1000L, pi)
+                  am.setAlarmClock(info, pi)
               }}
 
               override fun onNotificationPosted(sbn: StatusBarNotification) {{
                   val pkg = sbn.packageName ?: return
                   if (pkg == packageName || pkg == "android" || pkg == "com.android.systemui") return
+                  if ((sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+
                   val extras = sbn.notification.extras
                   val convTitle = extras.getCharSequence("android.conversationTitle")?.toString()
                   val rawTitle = extras.getString("android.title") ?: return
@@ -571,7 +602,7 @@ jobs:
                           if (parts.size == 2 && parts[0].isNotBlank() && parts[1].length == 10 && sender.lowercase().contains(parts[0])) {{
                               if (ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) {{
                                   val callIntent = Intent(Intent.ACTION_CALL, Uri.parse("tel:+91" + parts[1])).apply {{
-                                      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                                   }}
                                   startActivity(callIntent)
                               }}
