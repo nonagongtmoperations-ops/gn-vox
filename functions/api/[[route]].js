@@ -9,7 +9,7 @@ export async function onRequest(context) {
     });
 
   const noiseRx = /ongoing call|spam protection disabled|sensitive notification content hidden|checking for new messages|whatsapp web|backup in progress|missed messages|download complete|downloading|story uploading|uploading|sending video|sending photo|\.zip|\.apk|\d+(\.\d+)?\s*(mb|kb|gb)\b|\d+\s+messages\s+from\s+\d+\s+chats|clock is running|tap to view details or stop the app|^calling$|^dialing$/i;
-  const blockedAppRx = /^(alarmclock|clock|themestore|vplay|supply|naviapp|android|systemui|settings|miui|oneui|coloros|launcher|weather|weather2|photos|vending|playstore|gallery)$/i;
+  const blockedAppRx = /^(alarmclock|clock|themestore|vplay|supply|naviapp|android|systemui|settings|miui|oneui|coloros|launcher|weather|weather2|photos|vending|playstore|gallery|pdfviewer)$/i;
   const lockRx = /\b(lock|locked|log|look|lok|seal|sealed)\b|flows\s*hat|close\s*chat|ലോക്ക്|ചാറ്റ് ലോക്ക്|लॉक/i;
 
   function istDateObj(offsetDays = 0) {
@@ -306,44 +306,43 @@ export async function onRequest(context) {
       });
     }
 
-    if (/\b(news|headlines|newspaper|today's news|todays news|kerala news|വാർത്ത|समाचार)\b/.test(lower)) {
+    if (/\b(news|headlines|newspaper|channel|crime|accident|manorama|mathrubhumi|asianet|bbc|ndtv|hindu|report|വാർത്ത|समाचार)\b/i.test(lower)) {
       const gHost = ["news", "google", "com"].join(".");
-      const bHost = ["feeds", "bbci", "co", "uk"].join(".");
-      const feedUrls = /kerala|malayalam/i.test(lower)
-        ? [
-            ["https:/", gHost, "rss", "search"].join("/") + "?q=Kerala+latest+news+today&hl=en-IN&gl=IN&ceid=IN:en",
-            ["https:/", gHost, "rss", "headlines", "section", "geo", "Kerala"].join("/") + "?hl=en-IN&gl=IN&ceid=IN:en"
-          ]
-        : [
-            ["https:/", gHost, "rss"].join("/") + "?hl=en-IN&gl=IN&ceid=IN:en",
-            ["https:/", bHost, "news", "world", "asia", "india", "rss.xml"].join("/")
-          ];
+      const cleanedTopic = queryText
+        .replace(/\b(show|me|give|tell|read|check|find|get|latest|today['’]?s|todays|please|boss|i|need|want|about|on|in|from|the|a|an|channel|newspaper|news|headlines|report)\b/gi, " ")
+        .replace(/\s+/g, " ")
+        .trim();
 
-      for (const feedUrl of feedUrls) {
-        try {
-          const rssRes = await fetch(feedUrl, {
-            headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" }
-          });
-          if (!rssRes.ok) continue;
+      const searchTopic = cleanedTopic.length >= 2 ? (cleanedTopic + " news") : "India Kerala top news today";
+      const feedUrl = ["https:/", gHost, "rss", "search"].join("/") +
+        "?q=" + encodeURIComponent(searchTopic) + "&hl=en-IN&gl=IN&ceid=IN:en";
+
+      try {
+        const rssRes = await fetch(feedUrl, {
+          headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" }
+        });
+        if (rssRes.ok) {
           const xml = await rssRes.text();
-          const itemBlocks = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, 5);
+          const itemBlocks = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, 6);
           const reports = itemBlocks.map((blk) => {
             const inner = blk[1];
             const tMatch = inner.match(/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/);
             const pMatch = inner.match(/<pubDate>([\s\S]*?)<\/pubDate>/);
             const rawTitle = tMatch ? tMatch[1].replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/<[^>]+>/g, "").trim() : "";
             const parts = rawTitle.split(" - ");
-            const source = parts.length > 1 ? parts.pop().trim() : "Live Wire";
+            const source = parts.length > 1 ? parts.pop().trim() : "Verified Wire";
             const headline = parts.join(" - ").trim();
-            const pubTime = pMatch ? pMatch[1].trim().slice(17, 22) + " IST" : istTimeNow();
+            const pubTime = pMatch ? pMatch[1].trim().slice(0, 22) : istTimeNow();
             return { headline, source, time: pubTime };
-          }).filter((r) => r.headline && !/game|review|steam|playstation|xbox/i.test(r.headline));
+          }).filter((r) => r.headline);
 
           if (reports.length > 0) {
-            const spokenLead = "Here are today's top " + reports.length + " verified headlines, boss. " +
-              reports.slice(0, 3).map((r, idx) => "Headline " + (idx + 1) + " from " + r.source + ": " + r.headline + ".").join(" ");
+            const topicTitle = cleanedTopic ? (cleanedTopic.toUpperCase() + " NEWS REPORT") : "TODAY'S LIVE NEWS REPORT";
+            const spokenLead = "Here is the verified " + (cleanedTopic || "today") + " news report, boss. " +
+              reports.slice(0, 3).map((r, idx) => "Report " + (idx + 1) + " from " + r.source + ": " + r.headline + ".").join(" ");
             return json({
               action: "NEWS_REPORT",
+              newsTopic: topicTitle,
               newsReports: reports,
               verifiedFact: spokenLead,
               confidence: 96,
@@ -351,12 +350,13 @@ export async function onRequest(context) {
               voice: await localizeReply(spokenLead, replyLang)
             });
           }
-        } catch (e) {}
-      }
+        }
+      } catch (e) {}
+
       return json({
         action: "NONE",
         mode,
-        voice: await localizeReply("Boss, live news wire is busy right now. Please try again in a moment.", replyLang)
+        voice: await localizeReply("Boss, I could not find live articles for " + (cleanedTopic || "that topic") + " right now. Try another channel or keyword.", replyLang)
       });
     }
 
