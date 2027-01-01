@@ -54,8 +54,8 @@ jobs:
                   applicationId "com.gnvox.app"
                   minSdk 28
                   targetSdk 34
-                  versionCode 14
-                  versionName "2.3"
+                  versionCode 15
+                  versionName "2.4"
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -420,14 +420,17 @@ jobs:
                                   }}
                                   override fun onResults(results: Bundle?) {{
                                       val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                                      val best = matches?.firstOrNull() ?: ""
-                                      val quoted = JSONObject.quote(best)
+                                      val joined = matches?.take(5)?.joinToString("|||") ?: ""
+                                      val quoted = JSONObject.quote(joined)
                                       wv.evaluateJavascript("window.onNativeSpeechResult && window.onNativeSpeechResult($quoted)", null)
                                   }}
                               }})
                               val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {{
                                   putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                                   putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+                                  putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                                  putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
+                                  putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
                                   putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
                               }}
                               sr?.startListening(intent)
@@ -584,7 +587,7 @@ jobs:
                   val pkg = sbn.packageName ?: return
                   if (pkg == packageName || pkg == "android" || pkg == "com.android.systemui") return
                   if ((sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
-                  if (pkg.contains("deskclock") || pkg.contains("alarmclock") || pkg.contains("themestore") || pkg.contains("vplay")) return
+                  if (pkg.contains("deskclock") || pkg.contains("alarmclock") || pkg.contains("themestore") || pkg.contains("vplay") || pkg.contains("weather")) return
 
                   val extras = sbn.notification.extras
                   val convTitle = extras.getCharSequence("android.conversationTitle")?.toString()
