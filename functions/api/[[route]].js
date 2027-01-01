@@ -8,7 +8,7 @@ export async function onRequest(context) {
       headers: { "Content-Type": "application/json" }
     });
 
-  const noiseRx = /ongoing call|spam protection disabled|sensitive notification content hidden|checking for new messages|whatsapp web|backup in progress|missed messages|download complete|downloading|story uploading|uploading|sending video|sending photo|\.zip|\.apk|\d+(\.\d+)?\s*(mb|kb|gb)\b/i;
+  const noiseRx = /ongoing call|spam protection disabled|sensitive notification content hidden|checking for new messages|whatsapp web|backup in progress|missed messages|download complete|downloading|story uploading|uploading|sending video|sending photo|\.zip|\.apk|\d+(\.\d+)?\s*(mb|kb|gb)\b|\d+\s+messages\s+from\s+\d+\s+chats/i;
   const lockRx = /\b(lock|locked|log|look|lok|seal|sealed)\b|ലോക്ക്|ചാറ്റ് ലോക്ക്|लॉक/i;
 
   function istDateObj() {
@@ -305,7 +305,7 @@ export async function onRequest(context) {
       }
       return json({
         action: "SHOW_APP",
-        appFilter: "BILLS",
+        appFilter: "FINANCE",
         mode: nextMode,
         sleepShield,
         voice: "Boss, you have " + billRows.length + " bill or due-date alerts: " + billRows[0].title + " saying " + billRows[0].detail + "."
@@ -433,8 +433,8 @@ export async function onRequest(context) {
       return json({ ok: true, ignored: "status_banner" });
     }
 
-    if (/snapchat|youtube|android/.test(appLower) && !/urgent|emergency|hospital|accident/.test(lower)) {
-      return json({ ok: true, ignored: "casual_social_app" });
+    if (/snapchat|youtube|android|supply|naviapp|themestore|flipkart|amazon|myntra|meesho|swiggy|zomato/.test(appLower) && !/urgent|emergency|hospital|accident|otp|delivered|debited/.test(lower)) {
+      return json({ ok: true, ignored: "promo_or_system_app" });
     }
 
     const dupRow = await env.DB.prepare(
