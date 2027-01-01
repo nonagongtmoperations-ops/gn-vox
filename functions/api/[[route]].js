@@ -9,8 +9,8 @@ export async function onRequest(context) {
     });
 
   const noiseRx = /ongoing call|spam protection disabled|sensitive notification content hidden|checking for new messages|whatsapp web|backup in progress|missed messages|download complete|downloading|story uploading|uploading|sending video|sending photo|\.zip|\.apk|\d+(\.\d+)?\s*(mb|kb|gb)\b|\d+\s+messages\s+from\s+\d+\s+chats|clock is running|tap to view details or stop the app|^calling$|^dialing$/i;
-  const blockedAppRx = /^(alarmclock|clock|themestore|vplay|supply|naviapp|android|systemui|settings|miui|oneui|coloros|launcher)$/i;
-  const lockRx = /\b(lock|locked|log|look|lok|seal|sealed)\b|ലോക്ക്|ചാറ്റ് ലോക്ക്|लॉक/i;
+  const blockedAppRx = /^(alarmclock|clock|themestore|vplay|supply|naviapp|android|systemui|settings|miui|oneui|coloros|launcher|weather|weather2)$/i;
+  const lockRx = /\b(lock|locked|log|look|lok|seal|sealed)\b|flows\s*hat|close\s*chat|ലോക്ക്|ചാറ്റ് ലോക്ക്|लॉक/i;
 
   function istDateObj(offsetDays = 0) {
     return new Date(Date.now() + 5.5 * 3600000 - offsetDays * 86400000);
@@ -173,7 +173,7 @@ export async function onRequest(context) {
 
   if (path === "/api/ask" && request.method === "POST") {
     const body = await request.json();
-    const queryText = String(body.query || "").trim();
+    const rawQueryText = String(body.query || "").trim();
     const unlocked = Boolean(body.unlocked);
     const mode = String(body.mode || "live");
     const replyLang = String(body.replyLang || "en").trim();
@@ -187,7 +187,48 @@ export async function onRequest(context) {
       });
     }
 
+    let queryText = rawQueryText;
+    if (env.AI && rawQueryText.length >= 3 && rawQueryText.length <= 140) {
+      try {
+        const fixOut = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
+          messages: [
+            {
+              role: "system",
+              content:
+                "You are a speech-to-text phonetic repair filter for an Android voice assistant in Kerala, India. " +
+                "Fix obvious acoustic mishearings (e.g., 'flows hat' -> 'lock chat', 'log chat' -> 'lock chat', 'boys into malayalam' -> 'voice into malayalam', 'remain me' -> 'remind me', 'walk up me' -> 'wake me up', 'on blue tooth' -> 'turn on bluetooth') while keeping real names, numbers, and non-English scripts untouched. " +
+                "Output ONLY the corrected command text with zero quotes or explanation."
+            },
+            { role: "user", content: rawQueryText }
+          ]
+        });
+        const repaired = String(fixOut.response || "").trim();
+        if (repaired && repaired.length <= 160) {
+          queryText = repaired;
+        }
+      } catch (e) {}
+    }
+
     const lower = queryText.toLowerCase();
+
+    const langList = [
+      "malayalam", "hindi", "english", "tamil", "kannada", "telugu", "marathi",
+      "gujarati", "bengali", "punjabi", "urdu", "arabic", "spanish", "french",
+      "german", "italian", "portuguese", "russian", "japanese", "korean", "chinese"
+    ];
+    const foundLang = langList.find((l) => lower.includes(l)) ||
+      (/മലയാളം/.test(queryText) ? "Malayalam" : /हिंदी|हिन्दी/.test(queryText) ? "Hindi" : /தமிழ்/.test(queryText) ? "Tamil" : "");
+
+    if (foundLang && /\b(voice|language|speak|talk|change|switch|into|in|convert|set|sound)\b|മലയാളം|हिंदी|हिन्दी|தமிழ்/i.test(queryText)) {
+      const capLang = foundLang.charAt(0).toUpperCase() + foundLang.slice(1);
+      const baseConfirm = "Switched to natural " + capLang + " human voice, boss. I will speak in " + capLang + " until you ask me to change it.";
+      return json({
+        action: "SET_VOICE_LANG",
+        voiceLang: capLang,
+        mode,
+        voice: await localizeReply(baseConfirm, capLang)
+      });
+    }
 
     if (/are\s+you\s+sure|really\?|is\s+that\s+true|confirm\s+that|ഉറപ്പാണോ|पक्का/.test(lower) && lastFact) {
       return json({
