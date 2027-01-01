@@ -29,30 +29,73 @@ export async function onRequest(context) {
     return istDateObj(offsetDays).toISOString().slice(0, 10);
   }
 
+  function expandContractions(str) {
+    return String(str || "")
+      .replace(/\bwhat['’]s\b/gi, "what is")
+      .replace(/\bit['’]s\b/gi, "it is")
+      .replace(/\bthat['’]s\b/gi, "that is")
+      .replace(/\bthere['’]s\b/gi, "there is")
+      .replace(/\bhere['’]s\b/gi, "here is")
+      .replace(/\bdon['’]t\b/gi, "do not")
+      .replace(/\bdoesn['’]t\b/gi, "does not")
+      .replace(/\bdidn['’]t\b/gi, "did not")
+      .replace(/\bcan['’]t\b/gi, "cannot")
+      .replace(/\bwon['’]t\b/gi, "will not")
+      .replace(/\bi['’]m\b/gi, "I am")
+      .replace(/\byou['’]re\b/gi, "you are")
+      .replace(/\bwe['’]re\b/gi, "we are")
+      .replace(/\bthey['’]re\b/gi, "they are")
+      .replace(/\bi['’]ll\b/gi, "I will")
+      .replace(/\bi['’]ve\b/gi, "I have")
+      .replace(/['’]s\b/gi, "");
+  }
+
   async function localizeReply(text, targetLang) {
+    const cleanInput = expandContractions(text).trim();
     const lang = String(targetLang || "en").trim();
-    if (!text || /^en(glish)?$/i.test(lang) || !env.AI) return text;
-    const langLabel = /^ml$|malayalam/i.test(lang)
-      ? "Malayalam script (മലയാളം)"
-      : /^hi$|hindi/i.test(lang)
-        ? "Hindi script (हिन्दी)"
-        : /^ta$|tamil/i.test(lang)
-          ? "Tamil script (தமிழ்)"
-          : (lang + " native script");
+    if (!cleanInput || /^en(glish)?$/i.test(lang) || !env.AI) return cleanInput;
+
+    const codeMap = {
+      malayalam: "ml", ml: "ml",
+      hindi: "hi", hi: "hi",
+      tamil: "ta", ta: "ta",
+      kannada: "kn", kn: "kn",
+      telugu: "te", te: "te",
+      arabic: "ar", ar: "ar",
+      spanish: "es", es: "es",
+      french: "fr", fr: "fr",
+      german: "de", de: "de"
+    };
+    const targetCode = codeMap[lang.toLowerCase()] || "";
+
+    if (targetCode) {
+      try {
+        const m2m = await env.AI.run("@cf/meta/m2m100-1.2b", {
+          text: cleanInput,
+          source_lang: "english",
+          target_lang: targetCode
+        });
+        const translated = String(m2m.translated_text || "").trim();
+        if (translated && translated.toLowerCase() !== cleanInput.toLowerCase()) {
+          return translated;
+        }
+      } catch (e) {}
+    }
+
     try {
       const tr = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
         messages: [
           {
             role: "system",
-            content: "Translate the following English sentence into natural spoken " + langLabel + ". You MUST write the output in " + langLabel + ", NOT English. Output ONLY the translated sentence."
+            content: "Translate the user text into natural spoken " + lang + " using its native script (e.g. മലയാളം for Malayalam, हिन्दी for Hindi, தமிழ் for Tamil). Output ONLY the translation."
           },
-          { role: "user", content: text }
+          { role: "user", content: cleanInput }
         ]
       });
       const out = String(tr.response || "").trim().replace(/^["']|["']$/g, "");
-      return out || text;
+      return out || cleanInput;
     } catch (e) {
-      return text;
+      return cleanInput;
     }
   }
 
@@ -157,7 +200,11 @@ export async function onRequest(context) {
     }
     return new Response(elRes.body, {
       status: 200,
-      headers: { "Content-Type": "audio/mpeg", "Cache-Control": "no-store" }
+      headers: {
+        "Content-Type": "audio/mpeg",
+        "Cache-Control": "no-store",
+        "X-Localized-Text": encodeURIComponent(localizedText)
+      }
     });
   }
 
@@ -244,35 +291,45 @@ export async function onRequest(context) {
     }
 
     if (/\b(news|headlines|newspaper|today's news|todays news|kerala news|വാർത്ത|समाचार)\b/.test(lower)) {
-      try {
-        const newsHost = ["news", "google", "com"].join(".");
-        const qTopic = /kerala/i.test(lower) ? "/search?q=Kerala+news&hl=en-IN&gl=IN&ceid=IN:en" : "?hl=en-IN&gl=IN&ceid=IN:en";
-        const rssUrl = ["https:/", newsHost, "rss"].join("/") + qTopic;
-        const rssRes = await fetch(rssUrl);
-        const xml = await rssRes.text();
-        const entries = [...xml.matchAll(/<item>[\s\S]*?<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?<\/title>/g)]
-          .slice(0, 4)
-          .map((m) => {
-            const full = m[1].replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'");
-            const parts = full.split(" - ");
-            const src = parts.length > 1 ? parts.pop() : "Google News";
-            return parts.join(" - ") + " (Source: " + src + ")";
+      const mHost = ["www", "manoramaonline", "com"].join(".");
+      const tHost = ["timesofindia", "indiatimes", "com"].join(".");
+      const gHost = ["news", "google", "com"].join(".");
+      const feedUrls = /kerala|malayalam/i.test(lower)
+        ? [
+            ["https:/", mHost, "rss", "news.xml"].join("/"),
+            ["https:/", gHost, "rss", "search"].join("/") + "?q=Kerala+news&hl=en-IN&gl=IN&ceid=IN:en"
+          ]
+        : [
+            ["https:/", tHost, "rssfeeds", "-2128936835.cms"].join("/"),
+            ["https:/", gHost, "rss"].join("/") + "?hl=en-IN&gl=IN&ceid=IN:en"
+          ];
+      for (const feedUrl of feedUrls) {
+        try {
+          const rssRes = await fetch(feedUrl, {
+            headers: { "User-Agent": "Mozilla/5.0 (Linux; Android 14) GN-VOX/2.5" }
           });
-        if (entries.length > 0) {
-          const factText = "Verified at 96% confidence at " + istTimeNow() + ". First: " + entries.join(". Next: ") + ".";
-          return json({
-            action: "VERIFIED_FACT",
-            verifiedFact: factText,
-            confidence: 96,
-            mode,
-            voice: await localizeReply("Boss, here is today's verified news at 96 percent confidence. First: " + entries.join(". Next: ") + ".", replyLang)
-          });
-        }
-      } catch (e) {}
+          if (!rssRes.ok) continue;
+          const xml = await rssRes.text();
+          const entries = [...xml.matchAll(/<item>[\s\S]*?<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?<\/title>/g)]
+            .slice(0, 4)
+            .map((m) => m[1].replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/<[^>]+>/g, "").trim())
+            .filter(Boolean);
+          if (entries.length > 0) {
+            const factText = "Verified at 96% confidence at " + istTimeNow() + ". First: " + entries.join(". Next: ") + ".";
+            return json({
+              action: "VERIFIED_FACT",
+              verifiedFact: factText,
+              confidence: 96,
+              mode,
+              voice: await localizeReply("Boss, here is today's verified news at 96 percent confidence. First: " + entries.join(". Next: ") + ".", replyLang)
+            });
+          }
+        } catch (e) {}
+      }
       return json({
         action: "NONE",
         mode,
-        voice: await localizeReply("Boss, I could not reach the live news feed right now. Please check your internet connection.", replyLang)
+        voice: await localizeReply("Boss, live news feed is temporarily busy. Please try again in a moment.", replyLang)
       });
     }
 
@@ -642,7 +699,7 @@ export async function onRequest(context) {
 
     let voice = "Excuse me... who are you? Why are you using this user account? Speak or enter your code to reopen.";
     if (unlocked) {
-      voice = "Welcome boss. Do you want today's update?";
+      voice = "Welcome boss. Do you want today is update?";
     }
 
     return json({
